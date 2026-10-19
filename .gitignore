@@ -1,0 +1,29 @@
+# Local data, databases and logs
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+logs/
+
+# Build output
+backend/eden-index
+backend/*.exe
+frontend/dist/
+node_modules/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors / OS / tools
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+.claude/settings.local.json

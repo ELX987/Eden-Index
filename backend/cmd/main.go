@@ -1,0 +1,123 @@
+// Command eden-index runs the Eden Index API server and ESI ingestion worker.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"eden-index/internal/api"
+	"eden-index/internal/config"
+	"eden-index/internal/ingestion"
+	"eden-index/internal/logbuf"
+	"eden-index/internal/service"
+)
+
+func main() {
+	printSchema := flag.String("print-schema", "", "print the SQL schema for a dialect (sqlite|postgres) and exit")
+	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer) and exit")
+	flag.Parse()
+
+	if *printSchema != "" {
+		fmt.Print(service.SchemaSQL(*printSchema))
+		return
+	}
+
+	// Keep recent log lines in memory for the admin panel.
+	logs := logbuf.New(2000)
+	log.SetOutput(io.MultiWriter(os.Stderr, logs))
+
+	cfg := config.Load()
+	db, err := service.NewDatabase(cfg.DBDriver, cfg.DBDSN)
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	defer db.Close()
+	log.Printf("database ready (%s)", cfg.DBDriver)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	esi := ingestion.NewESIClient(cfg.ESIBaseURL, cfg.UserAgent, cfg.ESIRate, cfg.ESIConcurrency)
+	ing := ingestion.NewIngestor(esi, db)
+	var mer *ingestion.MERImporter
+	if !cfg.DisableMER {
+		mer = ingestion.NewMERImporter(db, cfg.MERBaseURL, cfg.UserAgent, cfg.MERBackfill)
+	}
+	worker := ingestion.NewWorker(ing, db, ingestion.Options{
+		StaticInterval:   cfg.StaticInterval,
+		SnapshotInterval: cfg.SnapshotInterval,
+		HistoryInterval:  cfg.HistoryInterval,
+		SnapshotRetain:   cfg.SnapshotRetain,
+		HistoryWorkers:   max(cfg.ESIConcurrency/2, 2),
+		AlertWebhook:     cfg.AlertWebhook,
+		ContractInterval: contractInterval(cfg),
+		Contracts: ingestion.ContractOptions{
+			Regions:     cfg.ContractRegions,
+			ItemBudget:  cfg.ContractItemBudget,
+			RouteBudget: 300,
+			AlertProfit: cfg.ContractAlertProfit,
+		},
+		HistorySweep: cfg.HistorySweep,
+		MER:          mer,
+	})
+
+	if *runOnce != "" {
+		if err := worker.RunOnce(ctx, *runOnce); err != nil {
+			log.Fatalf("%s: %v", *runOnce, err)
+		}
+		return
+	}
+
+	if err := ing.ReclassifyRegions(ctx); err != nil {
+		log.Printf("reclassify regions: %v", err)
+	}
+
+	var w *ingestion.Worker
+	if !cfg.DisableIngestion {
+		w = worker
+		w.Start(ctx)
+	} else {
+		log.Printf("ingestion disabled (EDEN_NO_INGEST); serving API only")
+	}
+
+	apiServer := api.NewServer(cfg, db, service.NewAnalysis(db), ing, w)
+	apiServer.Logs = logs
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           apiServer.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	go func() {
+		log.Printf("Eden Index listening on %s", cfg.ListenAddr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("http: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Printf("shutting down…")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
+
+// contractInterval is 0 (scanner off) when EDEN_NO_CONTRACTS is set.
+func contractInterval(cfg *config.Config) time.Duration {
+	if cfg.DisableContracts {
+		return 0
+	}
+	return cfg.ContractInterval
+}

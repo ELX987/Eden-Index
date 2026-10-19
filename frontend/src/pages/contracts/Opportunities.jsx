@@ -1,0 +1,93 @@
+import { api, csvUrl } from '../../api.js'
+import { useApi, usePersistentState } from '../../hooks.js'
+import { isk, num } from '../../format.js'
+import { Card, ErrorBox, Loading, Seg } from '../../components/ui.jsx'
+import { ContractRegionSelect, OpportunityTable, ParamsBar } from '../../components/contracts.jsx'
+import { apiParams, useContractParams } from '../../contracts.js'
+
+const DEFAULTS = { region: 0, type: 'item_exchange,auction', minProfit: 1e6, minMargin: 5, maxTTL: 30, maxRisk: 60, maxCost: 0, q: '', sort: 'score' }
+
+// parseISK accepts plain numbers and k/m/b suffixes ("250m", "1.5b").
+function parseISK(s) {
+  const m = String(s).trim().toLowerCase().replace(/[, ]/g, '').match(/^(-?\d*\.?\d+)([kmbt]?)$/)
+  if (!m) return null
+  return Number(m[1]) * { '': 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[m[2]]
+}
+
+export default function ContractOpportunities() {
+  const [params, setParams] = useContractParams()
+  const [f, setF] = usePersistentState('contracts.filters', DEFAULTS)
+  const set = (k) => (v) => setF({ ...f, [k]: v })
+  const query = {
+    ...apiParams(params), region: f.region || undefined, type: f.type, min_profit: f.minProfit || undefined, min_margin: f.minMargin || undefined,
+    max_ttl: f.maxTTL || undefined, max_risk: f.maxRisk || undefined, max_cost: f.maxCost || undefined, q: f.q || undefined, sort: f.sort, limit: 1000,
+  }
+  const opp = useApi(() => api.contracts.opportunities(query), [JSON.stringify(query)])
+  const rows = opp.data?.rows ?? []
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>Contract opportunities</h1>
+          <p>Item exchanges and auctions whose items are worth more at Jita than the asking price, after sales tax{params.mode === 'list' ? ' and broker fee' : ''}. Time to sell assumes you capture a fifth of Jita&apos;s daily volume; “Profit @1σ” subtracts a one-sigma price drop over that time.</p>
+        </div>
+        <a href={csvUrl('/contracts/opportunities', query)} download><button type="button">Export CSV</button></a>
+      </div>
+
+      <Card>
+        <div className="controls" style={{ alignItems: 'flex-end' }}>
+          <ContractRegionSelect value={f.region} onChange={set('region')} />
+          <label className="field">Contract type
+            <Seg value={f.type} onChange={set('type')} options={[['item_exchange,auction', 'Both'], ['item_exchange', 'Item exchange'], ['auction', 'Auctions']]} />
+          </label>
+          <ISKField label="Min net profit" value={f.minProfit} onChange={set('minProfit')} />
+          <NumField label="Min margin %" value={f.minMargin} onChange={set('minMargin')} />
+          <NumField label="Max days to sell" value={f.maxTTL} onChange={set('maxTTL')} title="0 = any" />
+          <NumField label="Max risk" value={f.maxRisk} onChange={set('maxRisk')} title="0-100, 0 = any" />
+          <ISKField label="Max cost" value={f.maxCost} onChange={set('maxCost')} />
+          <label className="field">Sort
+            <select value={f.sort} onChange={(e) => set('sort')(e.target.value)}>
+              <option value="score">Score</option>
+              <option value="profit">Net profit</option>
+              <option value="risk_adjusted">Profit @1σ</option>
+              <option value="margin">Margin</option>
+              <option value="ttl">Fastest to sell</option>
+              <option value="expires">Ending soonest</option>
+              <option value="value">Jita value</option>
+            </select>
+          </label>
+          <label className="field">Search
+            <input type="search" value={f.q} onChange={(e) => set('q')(e.target.value)} placeholder="Item, title, region…" style={{ width: 180 }} />
+          </label>
+          <button type="button" className="ghost" onClick={() => setF(DEFAULTS)}>Reset</button>
+        </div>
+        <div style={{ marginTop: 12 }}><ParamsBar params={params} onChange={setParams} /></div>
+      </Card>
+
+      <ErrorBox error={opp.error} />
+      <Card title={opp.data ? `${num(opp.data.total)} contracts` : 'Contracts'}
+        subtitle={opp.data ? `${rows.length < opp.data.total ? `Showing the first ${rows.length}. ` : ''}Total net profit ${isk(rows.reduce((s, o) => s + Math.max(o.net_profit ?? 0, 0), 0))} ISK.` : ''}>
+        {opp.loading && !opp.data ? <Loading /> : <OpportunityTable rows={rows} initialSort={f.sort === 'profit' ? 'net_profit' : f.sort === 'margin' ? 'margin_pct' : 'score'} />}
+      </Card>
+    </>
+  )
+}
+
+function NumField({ label, value, onChange, title }) {
+  return (
+    <label className="field" title={title}>{label}
+      <input type="number" min="0" value={value} onChange={(e) => onChange(Number(e.target.value) || 0)} style={{ width: 90 }} />
+    </label>
+  )
+}
+
+function ISKField({ label, value, onChange }) {
+  return (
+    <label className="field" title="Accepts 500k, 250m, 1.5b">{label}
+      <input key={value} defaultValue={value ? isk(value, 1).replace('.0', '') : ''} placeholder="any" style={{ width: 90 }}
+        onBlur={(e) => { const v = e.target.value.trim() === '' ? 0 : parseISK(e.target.value); if (v !== null) onChange(v) }}
+        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
+    </label>
+  )
+}

@@ -1,0 +1,65 @@
+# Eden Index
+#   cp .env.example .env    # then set EDEN_ADMIN_PASSWORD and EDEN_USER_AGENT
+#   docker compose up -d                       # SQLite in a named volume
+#   docker compose --profile postgres up -d    # PostgreSQL instead (set EDEN_DB_DRIVER/EDEN_DB_DSN in .env)
+#
+# For a public site, put a TLS reverse proxy (Caddy, nginx, Traefik) in front,
+# set EDEN_BIND=127.0.0.1 so only the proxy can reach the app, and set
+# EDEN_TRUST_PROXY=1 so rate limits see real client IPs.
+services:
+  app:
+    build: .
+    image: eden-index:latest
+    ports:
+      - "${EDEN_BIND:-0.0.0.0}:${EDEN_PORT:-8080}:8080"
+    environment:
+      EDEN_USER_AGENT: ${EDEN_USER_AGENT:-EdenIndex/1.0 (set EDEN_USER_AGENT to include your contact info)}
+      EDEN_ADMIN_USER: ${EDEN_ADMIN_USER:-admin}
+      EDEN_ADMIN_PASSWORD: ${EDEN_ADMIN_PASSWORD:-}
+      EDEN_ADMIN_TOKEN: ${EDEN_ADMIN_TOKEN:-}
+      EDEN_TRUST_PROXY: ${EDEN_TRUST_PROXY:-}
+      EDEN_RATE_LIMIT: ${EDEN_RATE_LIMIT:-10}
+      EDEN_RATE_BURST: ${EDEN_RATE_BURST:-60}
+      EDEN_CORS_ORIGIN: ${EDEN_CORS_ORIGIN:-}
+      EDEN_ALERT_WEBHOOK: ${EDEN_ALERT_WEBHOOK:-}
+      EDEN_HISTORY_SWEEP: ${EDEN_HISTORY_SWEEP:-150}
+      EDEN_MER_BACKFILL: ${EDEN_MER_BACKFILL:-12}
+      EDEN_DB_DRIVER: ${EDEN_DB_DRIVER:-sqlite}
+      EDEN_DB_DSN: ${EDEN_DB_DSN:-/data/eden-index.db}
+      # For the postgres profile use:
+      # EDEN_DB_DRIVER: postgres
+      # EDEN_DB_DSN: postgres://eden:<password>@db:5432/eden?sslmode=disable
+    volumes:
+      - eden-data:/data
+    # Hardening: immutable root filesystem, no privileges, no Linux capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m   # Monthly Economic Report downloads (~70 MB each)
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: ${EDEN_MEM_LIMIT:-2g}
+    pids_limit: 256
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  db:
+    image: postgres:17-alpine
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: eden
+      POSTGRES_PASSWORD: ${EDEN_PG_PASSWORD:-change-me}
+      POSTGRES_DB: eden
+    volumes:
+      - eden-pg:/var/lib/postgresql/data
+    # Not published to the host: only the app container can reach it.
+    restart: unless-stopped
+
+volumes:
+  eden-data:
+  eden-pg:
