@@ -9,7 +9,7 @@ Thanks for helping improve Eden Index!
 
 Guidelines:
 
-- Only use **public** ESI routes and public CCP data. No SSO, scopes or
+- Only use **public** ESI routes and public FC (formerly CCP) data. No SSO, scopes or
   private character data.
 - Be a polite ESI client: go through the shared `ESIClient` (rate limiting,
   error budget, caching) and keep a contact User-Agent.

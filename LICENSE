@@ -1,6 +1,7 @@
 MIT License
 
-Copyright (c) 2026 Larrett G Yassavi and Eden Index contributors
+Eden Index is free and open source software. Developed by Larrett G Yassavi
+using Claude by Anthropic.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -20,5 +21,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-EVE Online and all related names, logos and imagery are trademarks or
-intellectual property of CCP hf. and are not covered by this license.
+EVE Online and all related names, logos, imagery and data are trademarks and
+intellectual property of Fenris Creations (FC) and of CCP hf. (CCP Games,
+originally Crowd Control Productions), the company's former name. They are
+not covered by this license.

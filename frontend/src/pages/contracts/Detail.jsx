@@ -76,7 +76,7 @@ export default function ContractDetail() {
             <dt>Expires</dt><dd>{new Date(c.date_expired).toLocaleString()} ({hoursLeft(o.hours_left)})</dd>
             <dt>First seen</dt><dd>{ago(c.first_seen)}</dd>
             {!courier && <><dt>Volume</dt><dd>{num(c.volume)} m³</dd></>}
-            {v && <><dt>Priced lines</dt><dd>{v.items_priced} of {v.items_total}{v.bpcs ? ` · ${v.bpcs} BPC` : ''}{v.unpriced_est ? ` · unpriced ≈ ${isk(v.unpriced_est)} (CCP avg)` : ''}</dd></>}
+            {v && <><dt>Priced lines</dt><dd>{v.items_priced} of {v.items_total}{v.bpcs ? ` · ${v.bpcs} BPC` : ''}{v.unpriced_est ? ` · unpriced ≈ ${isk(v.unpriced_est)} (FC avg)` : ''}</dd></>}
           </dl>
         </Card>
       </div>

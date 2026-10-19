@@ -50,7 +50,7 @@ func main() {
 	ing := ingestion.NewIngestor(esi, db)
 	var mer *ingestion.MERImporter
 	if !cfg.DisableMER {
-		mer = ingestion.NewMERImporter(db, cfg.MERBaseURL, cfg.UserAgent, cfg.MERBackfill)
+		mer = ingestion.NewMERImporter(db, cfg.MERDir, cfg.MERBaseURL, cfg.UserAgent, cfg.MERBackfill)
 	}
 	worker := ingestion.NewWorker(ing, db, ingestion.Options{
 		StaticInterval:   cfg.StaticInterval,

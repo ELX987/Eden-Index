@@ -14,7 +14,7 @@ issue before disclosing it.
 ## Scope
 
 In scope: the Go server (`backend/`), the web frontend (`frontend/`) and the
-Docker deployment files. Out of scope: CCP's ESI and CDN services, and
+Docker deployment files. Out of scope: Fenris Creations' (formerly CCP's) ESI and CDN services, and
 deployments that changed the default hardening (for example by exposing the
 database or disabling the admin password).
 

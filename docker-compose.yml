@@ -24,6 +24,7 @@ services:
       EDEN_ALERT_WEBHOOK: ${EDEN_ALERT_WEBHOOK:-}
       EDEN_HISTORY_SWEEP: ${EDEN_HISTORY_SWEEP:-150}
       EDEN_MER_BACKFILL: ${EDEN_MER_BACKFILL:-12}
+      EDEN_MER_DIR: /mer
       EDEN_DB_DRIVER: ${EDEN_DB_DRIVER:-sqlite}
       EDEN_DB_DSN: ${EDEN_DB_DSN:-/data/eden-index.db}
       # For the postgres profile use:
@@ -31,6 +32,7 @@ services:
       # EDEN_DB_DSN: postgres://eden:<password>@db:5432/eden?sslmode=disable
     volumes:
       - eden-data:/data
+      - ./MER:/mer:ro   # extracted Monthly Economic Reports (see MER/README.md)
     # Hardening: immutable root filesystem, no privileges, no Linux capabilities.
     read_only: true
     tmpfs:

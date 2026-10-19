@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,19 +25,22 @@ const JobMER = "mer"
 // not what we expect and is refused.
 const merMaxBytes = 400 << 20
 
-// MERImporter downloads and imports the Monthly Economic Report. CCP publishes
-// it as https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_YYYYMM.zip a
-// couple of weeks into the following month.
+// MERImporter imports the Monthly Economic Report. Reports extracted into
+// local month folders (Dir/YYYYMM/, laid out like the zip: data/*.csv) are
+// imported first. Months not on disk are downloaded from the publisher's CDN
+// (https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_YYYYMM.zip), where
+// each report appears a couple of weeks into the following month.
 type MERImporter struct {
 	DB       *service.Database
 	BaseURL  string
 	UA       string
-	Backfill int // months of regional data to import on the first run
+	Backfill int    // months of regional data to import on the first run
+	Dir      string // local folder of extracted reports ("" = downloads only)
 	HTTP     *http.Client
 }
 
-func NewMERImporter(db *service.Database, base, ua string, backfill int) *MERImporter {
-	return &MERImporter{DB: db, BaseURL: base, UA: ua, Backfill: backfill, HTTP: &http.Client{Timeout: 10 * time.Minute}}
+func NewMERImporter(db *service.Database, dir, base, ua string, backfill int) *MERImporter {
+	return &MERImporter{DB: db, Dir: dir, BaseURL: base, UA: ua, Backfill: backfill, HTTP: &http.Client{Timeout: 10 * time.Minute}}
 }
 
 func (m *MERImporter) url(month time.Time) string {
@@ -46,6 +50,12 @@ func (m *MERImporter) url(month time.Time) string {
 // Run imports the newest report (all datasets) and then backfills the
 // month-only regional datasets from older reports that are not stored yet.
 func (m *MERImporter) Run(ctx context.Context, rep JobReporter) error {
+	if err := m.importLocal(ctx, rep); err != nil {
+		return err
+	}
+	if m.BaseURL == "" {
+		return nil
+	}
 	now := time.Now().UTC()
 	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	var latest time.Time
@@ -205,13 +215,121 @@ func (m *MERImporter) importMonth(ctx context.Context, rep JobReporter, month ti
 		return err
 	}
 	defer zr.Close()
-	files := map[string]*zip.File{}
+	files := map[string]merFile{}
 	for _, f := range zr.File {
 		name := f.Name[strings.LastIndex(f.Name, "/")+1:]
 		if strings.HasSuffix(name, ".csv") {
 			files[name] = f
 		}
 	}
+	return m.importFiles(ctx, rep, month, files, full)
+}
+
+// merFile is one CSV of a report, inside a zip or in an extracted folder.
+type merFile interface {
+	Open() (io.ReadCloser, error)
+}
+
+type diskFile string
+
+func (f diskFile) Open() (io.ReadCloser, error) { return os.Open(string(f)) }
+
+// localMonths finds extracted reports: folders named YYYYMM (or
+// EVEOnline_MER_YYYYMM) under Dir holding the CSVs directly or in data/.
+func (m *MERImporter) localMonths() (map[time.Time]map[string]merFile, error) {
+	out := map[time.Time]map[string]merFile{}
+	if m.Dir == "" {
+		return out, nil
+	}
+	entries, err := os.ReadDir(m.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		month, err := time.Parse("200601", strings.TrimPrefix(e.Name(), "EVEOnline_MER_"))
+		if err != nil {
+			continue
+		}
+		files := map[string]merFile{}
+		for _, sub := range []string{"", "data"} {
+			dir := filepath.Join(m.Dir, e.Name(), sub)
+			list, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, f := range list {
+				if !f.IsDir() && strings.HasSuffix(f.Name(), ".csv") {
+					files[f.Name()] = diskFile(filepath.Join(dir, f.Name()))
+				}
+			}
+		}
+		if len(files) > 0 {
+			out[month] = files
+		}
+	}
+	return out, nil
+}
+
+// fingerprint changes whenever a report's files are replaced or edited.
+func fingerprint(files map[string]merFile) string {
+	var b strings.Builder
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if p, ok := files[n].(diskFile); ok {
+			if st, err := os.Stat(string(p)); err == nil {
+				fmt.Fprintf(&b, "%s:%d:%d;", n, st.Size(), st.ModTime().Unix())
+			}
+		}
+	}
+	return b.String()
+}
+
+// importLocal imports extracted reports that are new or changed on disk, oldest
+// first. The newest report also refreshes the multi-year history files.
+func (m *MERImporter) importLocal(ctx context.Context, rep JobReporter) error {
+	local, err := m.localMonths()
+	if err != nil {
+		return err
+	}
+	months := make([]time.Time, 0, len(local))
+	for mo := range local {
+		months = append(months, mo)
+	}
+	sort.Slice(months, func(i, j int) bool { return months[i].Before(months[j]) })
+	latest, _ := m.DB.GetKV(ctx, "mer_latest")
+	for _, mo := range months {
+		key := mo.Format("200601")
+		fp := fingerprint(local[mo])
+		if prev, _ := m.DB.GetKV(ctx, "mer_local:"+key); prev == fp {
+			continue
+		}
+		rep.Progress("importing local MER " + mo.Format("2006-01"))
+		if err := m.importFiles(ctx, rep, mo, local[mo], key >= latest); err != nil {
+			return fmt.Errorf("local MER %s: %w", key, err)
+		}
+		if key > latest {
+			latest = key
+		}
+		if err := m.DB.SetKV(ctx, "mer_local:"+key, fp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// importFiles imports one report's CSVs. full also imports the multi-year
+// history files (only needed from the newest report, which contains all of it).
+func (m *MERImporter) importFiles(ctx context.Context, rep JobReporter, month time.Time, files map[string]merFile, full bool) error {
 	monthDay := month.Format("2006-01") + "-01"
 	for _, spec := range merSpecs {
 		if spec.history && !full {
@@ -231,17 +349,24 @@ func (m *MERImporter) importMonth(ctx context.Context, rep JobReporter, month ti
 	}
 	if f, ok := files["kill_dump.csv"]; ok {
 		rep.Progress("aggregating MER kill dump " + month.Format("2006-01"))
-		n, err := m.importKills(ctx, f, files["static_solarsystems.csv"], monthDay)
+		n, err := m.importKills(ctx, f, files["static_solarsystems.csv"], month)
 		if err != nil {
 			rep.Error("MER kill_dump.csv", err)
 		}
 		rep.AddItems(n)
 	}
+	if full {
+		if cur, _ := m.DB.GetKV(ctx, "mer_latest"); month.Format("200601") > cur {
+			if err := m.DB.SetKV(ctx, "mer_latest", month.Format("200601")); err != nil {
+				return err
+			}
+		}
+	}
 	return m.DB.SetKV(ctx, "mer_loaded:"+month.Format("200601"), time.Now().UTC().Format(time.RFC3339))
 }
 
 // csvRows iterates a CSV inside the zip, passing a column lookup per row.
-func csvRows(f *zip.File, fn func(col func(string) string) error) error {
+func csvRows(f merFile, fn func(col func(string) string) error) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -281,7 +406,7 @@ func csvRows(f *zip.File, fn func(col func(string) string) error) error {
 
 type merKey struct{ day, k, metric string }
 
-func (m *MERImporter) importCSV(ctx context.Context, f *zip.File, spec csvSpec, monthDay string) (int, error) {
+func (m *MERImporter) importCSV(ctx context.Context, f merFile, spec csvSpec, monthDay string) (int, error) {
 	vals := map[merKey]float64{}
 	err := csvRows(f, func(col func(string) string) error {
 		day := monthDay
@@ -324,41 +449,56 @@ func (m *MERImporter) store(ctx context.Context, dataset string, vals map[merKey
 	if len(vals) == 0 {
 		return nil
 	}
-	rows := make([]service.MERRow, 0, len(vals))
 	from, to := "9999", ""
+	for k := range vals {
+		from, to = min(from, k.day), max(to, k.day)
+	}
+	return m.storeRange(ctx, dataset, from, to, vals)
+}
+
+// storeRange replaces dataset rows from..to (inclusive) with vals.
+func (m *MERImporter) storeRange(ctx context.Context, dataset, from, to string, vals map[merKey]float64) error {
+	rows := make([]service.MERRow, 0, len(vals))
 	for k, v := range vals {
 		rows = append(rows, service.MERRow{Day: k.day, Key: k.k, Metric: k.metric, Value: v})
-		from, to = min(from, k.day), max(to, k.day)
 	}
 	return m.DB.ReplaceMERDataset(ctx, dataset, from, to, rows)
 }
 
 // importKills condenses the kill dump (~700k rows a month) into daily kills
-// by security band, monthly kills by region, and the most destroyed hulls.
-func (m *MERImporter) importKills(ctx context.Context, f, systems *zip.File, monthDay string) (int, error) {
-	type sys struct{ band, region string }
+// by security band, monthly kills by region, the most destroyed hulls and the
+// month's biggest battles.
+func (m *MERImporter) importKills(ctx context.Context, f, systems merFile, month time.Time) (int, error) {
+	type sys struct{ name, band, region string }
 	sysInfo := map[string]sys{}
 	if systems != nil {
 		_ = csvRows(systems, func(col func(string) string) error {
-			sysInfo[col("solarsystem_id")] = sys{col("solarsystem_metagroup"), col("region_name")}
+			sysInfo[col("solarsystem_id")] = sys{col("solarsystem_name"), col("solarsystem_metagroup"), col("region_name")}
 			return nil
 		})
 	}
+	monthDay := month.Format("2006-01") + "-01"
 	daily := map[merKey]float64{}
 	region := map[merKey]float64{}
-	type ship struct{ kills, lost float64 }
-	ships := map[string]*ship{}
+	type agg struct{ kills, lost, destroyed float64 }
+	ships := map[string]*agg{}
+	// A battle is every kill in one solar system within one clock hour.
+	type fight struct {
+		day, hour, system string
+	}
+	fights := map[fight]*agg{}
 	err := csvRows(f, func(col func(string) string) error {
 		dt := col("kill_datetime")
-		if len(dt) < 10 {
+		if len(dt) < 13 {
 			return nil
 		}
 		day := dt[:10]
 		lost, _ := strconv.ParseFloat(col("ccp_isk_lost"), 64)
 		destroyed, _ := strconv.ParseFloat(col("ccp_isk_destroyed"), 64)
-		si, ok := sysInfo[col("kill_solarsystem_id")]
+		sid := col("kill_solarsystem_id")
+		si, ok := sysInfo[sid]
 		if !ok || si.band == "" {
-			si = sys{"Other", "Other"}
+			si = sys{sid, "Other", "Other"}
 		}
 		daily[merKey{day, si.band, "kills"}]++
 		daily[merKey{day, si.band, "isk_lost"}] += lost
@@ -369,11 +509,20 @@ func (m *MERImporter) importKills(ctx context.Context, f, systems *zip.File, mon
 		t := col("victim_ship_type_id")
 		s := ships[t]
 		if s == nil {
-			s = &ship{}
+			s = &agg{}
 			ships[t] = s
 		}
 		s.kills++
 		s.lost += lost
+		fk := fight{day, dt[11:13], si.name + " | " + si.region + " | " + si.band}
+		b := fights[fk]
+		if b == nil {
+			b = &agg{}
+			fights[fk] = b
+		}
+		b.kills++
+		b.lost += lost
+		b.destroyed += destroyed
 		return nil
 	})
 	if err != nil {
@@ -390,10 +539,28 @@ func (m *MERImporter) importKills(ctx context.Context, f, systems *zip.File, mon
 		top[merKey{monthDay, id, "kills"}] = ships[id].kills
 		top[merKey{monthDay, id, "isk_lost"}] = ships[id].lost
 	}
-	for ds, vals := range map[string]map[merKey]float64{"kills_daily": daily, "kills_region": region, "kills_ship": top} {
-		if err := m.store(ctx, ds, vals); err != nil {
+	// Keep the 50 costliest fights with at least 25 kills.
+	keys := make([]fight, 0, len(fights))
+	for k, b := range fights {
+		if b.kills >= 25 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return fights[keys[i]].lost > fights[keys[j]].lost })
+	battles := map[merKey]float64{}
+	for _, k := range keys[:min(50, len(keys))] {
+		b := fights[k]
+		key := k.hour + ":00 | " + k.system
+		battles[merKey{k.day, key, "kills"}] = b.kills
+		battles[merKey{k.day, key, "isk_lost"}] = b.lost
+		battles[merKey{k.day, key, "isk_destroyed"}] = b.destroyed
+	}
+	// Replace the whole month so rows from an earlier import never linger.
+	monthEnd := month.AddDate(0, 1, -1).Format("2006-01-02")
+	for ds, vals := range map[string]map[merKey]float64{"kills_daily": daily, "kills_region": region, "kills_ship": top, "battles": battles} {
+		if err := m.storeRange(ctx, ds, monthDay, monthEnd, vals); err != nil {
 			return 0, err
 		}
 	}
-	return len(daily) + len(region) + len(top), nil
+	return len(daily) + len(region) + len(top) + len(battles), nil
 }

@@ -138,7 +138,7 @@ export default function Layout() {
           {running.length > 0 && <div><span className="spinner" /> {running.map((j) => j.name).join(', ')} running</div>}
           <div>Order books: {snap ? ago(snap.finished_at) : 'not yet loaded'}</div>
           {status?.tranquility && <div>Tranquility: {status.tranquility.players.toLocaleString()} pilots online</div>}
-          <div style={{ marginTop: 8 }}>Data from the EVE Swagger Interface. EVE Online © CCP hf.</div>
+          <div style={{ marginTop: 8 }}>Data from the EVE Swagger Interface. EVE Online © Fenris Creations (FC) and CCP hf. Eden Index is open source (MIT).</div>
           <div style={{ marginTop: 4 }}><NavLink to="/about">About</NavLink> · <NavLink to="/admin">{admin ? 'Admin' : 'Admin login'}</NavLink></div>
         </div>
       </aside>

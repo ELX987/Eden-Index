@@ -50,6 +50,7 @@ type Config struct {
 	DisableMER  bool   // EDEN_NO_MER=1 disables the MER importer
 	MERBaseURL  string // EDEN_MER_BASE (default https://web.ccpgamescdn.com/aws/community)
 	MERBackfill int    // EDEN_MER_BACKFILL, months of regional MER data to import on first run (default 12)
+	MERDir      string // EDEN_MER_DIR, folder of extracted reports, one YYYYMM subfolder each (default ../MER)
 
 	// Public contracts (no login: only /contracts/public routes are used)
 	DisableContracts    bool          // EDEN_NO_CONTRACTS=1 disables the contract scanner
@@ -94,6 +95,7 @@ func Load() *Config {
 		DisableMER:  envBool("EDEN_NO_MER"),
 		MERBaseURL:  strings.TrimRight(env("EDEN_MER_BASE", "https://web.ccpgamescdn.com/aws/community"), "/"),
 		MERBackfill: envIntOrZero("EDEN_MER_BACKFILL", 12),
+		MERDir:      env("EDEN_MER_DIR", "../MER"),
 
 		DisableContracts:    envBool("EDEN_NO_CONTRACTS"),
 		ContractRegions:     regionList(env("EDEN_CONTRACT_REGIONS", "")),

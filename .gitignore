@@ -27,3 +27,7 @@ node_modules/
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+
+# Extracted Monthly Economic Reports (large; see MER/README.md)
+MER/*
+!MER/README.md

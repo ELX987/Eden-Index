@@ -10,3 +10,4 @@ data
 backend/*.exe
 backend/eden-index
 backend/*.db*
+MER

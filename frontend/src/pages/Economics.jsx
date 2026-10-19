@@ -89,7 +89,7 @@ export default function Economics() {
       <div className="page-head">
         <div>
           <h1>Economics</h1>
-          <p>The wider New Eden economy from CCP’s <a href="https://www.eveonline.com/news" target="_blank" rel="noreferrer">Monthly Economic Report</a> raw data: ISK money supply, mining of ore, ice, moon materials and gas, production, destruction, ISK sinks and faucets and CCP’s price indices. Imported automatically each month.</p>
+          <p>The wider New Eden economy from the <a href="https://www.eveonline.com/news" target="_blank" rel="noreferrer">Monthly Economic Report</a> raw data published by Fenris Creations (FC, formerly CCP): ISK money supply, mining of ore, ice, moon materials and gas, production, destruction, ISK sinks and faucets and CCP’s price indices. Imported automatically each month.</p>
         </div>
         <label className="field">Range<Seg value={range} onChange={setRange} options={RANGES} /></label>
       </div>
@@ -240,12 +240,14 @@ function Destruction({ range }) {
   const daily = useSeries({ dataset: 'kills_daily', from, bucket: grain, agg: 'sum', metrics: metric }, [from, grain, metric])
   const regions = useSeries({ dataset: 'kills_region' }, [])
   const ships = useSeries({ dataset: 'kills_ship' }, [])
+  const fights = useSeries({ dataset: 'battles', from }, [from])
   const mpd = useSeries({ dataset: 'mpd', from, bucket: 'month', agg: 'sum', metrics: 'destroyed_value' }, [from])
   const regionDay = latestDay(regions.data)
   const shipDay = latestDay(ships.data)
   const regionRows = useMemo(() => rowsFor(regions.data, regionDay), [regions.data, regionDay])
   const shipRows = useMemo(() => rowsFor(ships.data, shipDay).map((r) => ({ ...r, type_id: Number(r.key) })), [ships.data, shipDay])
   const names = useTypeNames(shipRows.slice(0, 200).map((r) => r.type_id))
+  const battleRows = useMemo(() => battleList(fights.data), [fights.data])
   const fmt = metric === 'kills' ? (v) => num(Math.round(v)) : isk
   const totals = regionRows.reduce((t, r) => ({ kills: t.kills + (r.kills ?? 0), lost: t.lost + (r.isk_lost ?? 0), destroyed: t.destroyed + (r.isk_destroyed ?? 0) }), { kills: 0, lost: 0, destroyed: 0 })
 
@@ -281,8 +283,36 @@ function Destruction({ range }) {
           ]} />
         </Card>
       </div>
+      <Card title="Biggest battles" subtitle="Clock hours in a single solar system with 25 or more kills, ranked by ISK lost. Computed by Eden Index from the MER kill dump (the 50 largest per month).">
+        {fights.loading && !fights.data ? <Loading /> : (
+          <SortTable rows={battleRows} rowKey={(r) => r.id} initialSort="isk_lost" pageSize={15} filterKey="system" empty="No battles in the imported reports for this range." columns={[
+            { key: 'when', label: 'When (UTC)', value: (r) => r.id, render: (r) => `${r.day} ${r.hour}` },
+            { key: 'system', label: 'System', className: 'name' },
+            { key: 'region', label: 'Region' },
+            { key: 'band', label: 'Space', render: (r) => <span className="muted">{r.band}</span> },
+            { key: 'kills', label: 'Kills', num: true, render: (r) => num(r.kills) },
+            { key: 'isk_lost', label: 'ISK lost', num: true, render: (r) => isk(r.isk_lost) },
+            { key: 'isk_destroyed', label: 'ISK destroyed', num: true, render: (r) => isk(r.isk_destroyed) },
+          ]} />
+        )}
+      </Card>
     </>
   )
+}
+
+// battleList turns battle rows (key "HH:00 | system | region | band") into
+// one record per fight.
+function battleList(rows) {
+  const m = {}
+  for (const r of rows ?? []) {
+    const id = `${r.day} ${r.key}`
+    if (!m[id]) {
+      const [hour, system, region, band] = r.key.split(' | ')
+      m[id] = { id, day: r.day, hour, system, region, band }
+    }
+    m[id][r.metric] = r.value
+  }
+  return Object.values(m)
 }
 
 function rowsFor(rows, day) {
@@ -353,7 +383,10 @@ function Sinks({ range }) {
 
 function Indices({ range }) {
   const from = fromMonths(range)
-  const rows = useSeries({ dataset: 'indices', from, metrics: 'price_change,price_change_weighted' }, [from])
+  const rows = useSeries({ dataset: 'indices', from, metrics: 'price_change,price_change_weighted,total_value' }, [from])
+  const shipModule = useMemo(() => shipModuleIndex(rows.data), [rows.data])
+  const lastSM = shipModule.at(-1)
+  const yearAgo = shipModule.at(-13)
   // Each primary index moves by the sum of its weighted sub-index changes;
   // chaining those gives an index level, rebased to 100 at the range start.
   const { data, keys, latest } = useMemo(() => {
@@ -383,10 +416,19 @@ function Indices({ range }) {
 
   return (
     <>
-      <Card title="CCP economy price indices" subtitle="Consumer, mineral and producer price indices, chained from MER monthly weighted sub-index changes (100 = start of range).">
+      <Card title="FC economy price indices" subtitle="Consumer, mineral and producer price indices, chained from MER monthly weighted sub-index changes (100 = start of range).">
         {rows.loading && !rows.data ? <Loading /> : <MultiLine data={data} keys={keys} format={(v) => v.toFixed(1)} />}
       </Card>
-      <Card title="Sub-index changes · latest month" subtitle="Month-over-month price change of each basket in CCP’s indices.">
+      <div className="grid grid-4">
+        <Stat label="Ship index" value={lastSM?.ships?.toFixed(1) ?? '—'} sub={lastSM && yearAgo ? <>{pct((lastSM.ships / yearAgo.ships - 1) * 100, 1)} year on year</> : 'needs 13 months of data'} />
+        <Stat label="Module index" value={lastSM?.modules?.toFixed(1) ?? '—'} sub={lastSM && yearAgo ? <>{pct((lastSM.modules / yearAgo.modules - 1) * 100, 1)} year on year</> : 'needs 13 months of data'} />
+        <Stat label="Ships MoM" value={shipModule.length > 1 ? pct((lastSM.ships / shipModule.at(-2).ships - 1) * 100, 2) : '—'} sub={lastSM ? monthLabel(ym(lastSM.day)) : ''} />
+        <Stat label="Modules MoM" value={shipModule.length > 1 ? pct((lastSM.modules / shipModule.at(-2).modules - 1) * 100, 2) : '—'} sub="value-weighted" />
+      </div>
+      <Card title="Ship & module price index" subtitle="Eden Index calculation from the MER consumer sub-indices: Tech I, Tech II, Tech III and faction ships, and Tech I, Tech II and officer modules, weighted by traded value and chained monthly (100 = start of range).">
+        {rows.loading && !rows.data ? <Loading /> : <MultiLine data={shipModule} keys={['ships', 'modules']} labels={{ ships: 'Ships', modules: 'Modules' }} format={(v) => v.toFixed(1)} />}
+      </Card>
+      <Card title="Sub-index changes · latest month" subtitle="Month-over-month price change of each basket in FC’s indices.">
         <SortTable rows={latest} rowKey={(r) => r.key} initialSort="change" pageSize={30} filterKey="sub" columns={[
           { key: 'primary', label: 'Index' },
           { key: 'sub', label: 'Basket', className: 'name' },
@@ -395,6 +437,39 @@ function Indices({ range }) {
       </Card>
     </>
   )
+}
+
+const SHIP_BASKET = /^(Tech I|Tech II|Tech III|Faction) ships$/i
+const MODULE_BASKET = /^(Tech I|Tech II|Officer) modules$/i
+
+// shipModuleIndex chains the value-weighted monthly price change of the ship
+// and module baskets into two index levels.
+function shipModuleIndex(rows) {
+  const by = {}
+  for (const r of rows ?? []) {
+    if (r.metric === 'price_change_weighted') continue
+    const sub = r.key.split(' | ')[1] ?? ''
+    const group = SHIP_BASKET.test(sub) ? 'ships' : MODULE_BASKET.test(sub) ? 'modules' : null
+    if (!group) continue
+    const k = `${r.day}|${group}|${sub}`
+    by[k] ??= { day: r.day, group }
+    by[k][r.metric] = r.value
+  }
+  const months = {}
+  for (const b of Object.values(by)) {
+    if (!b.total_value || !b.price_change) continue
+    months[b.day] ??= { ships: [0, 0], modules: [0, 0] }
+    months[b.day][b.group][0] += b.total_value * (b.price_change - 1)
+    months[b.day][b.group][1] += b.total_value
+  }
+  const level = { ships: 100, modules: 100 }
+  return Object.keys(months).sort().map((day) => {
+    for (const g of ['ships', 'modules']) {
+      const [chg, w] = months[day][g]
+      if (w > 0) level[g] *= 1 + chg / w
+    }
+    return { day, ships: level.ships, modules: level.modules }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -421,7 +496,7 @@ function RegionalFigures() {
           </select>
         </label>
       </div>
-      <Card title="Key economic figures by region" subtitle="CCP’s per-region totals for the month. Wormhole space is reported as two pseudo-regions.">
+      <Card title="Key economic figures by region" subtitle="FC’s per-region totals for the month. Wormhole space is reported as two pseudo-regions.">
         {figs.loading && !figs.data ? <Loading /> : (
           <SortTable rows={rows} rowKey={(r) => r.key} initialSort="trade_value" filterKey="key" pageSize={30} columns={[
             { key: 'key', label: 'Region', className: 'name' },

@@ -53,14 +53,14 @@ export default function Regions() {
       </div>
       {t?.mer?.trade_value > 0 && (
         <div className="grid grid-4" style={{ marginTop: 12 }}>
-          <Stat label="Official MER trade value" value={isk(t.mer.trade_value)} sub={`CCP figure, ${merMonths.length === 1 ? merMonths[0].slice(0, 7) : `${merMonths.at(-1)?.slice(0, 7)} → ${merMonths[0]?.slice(0, 7)}`}${t.mer.complete ? '' : ' (partial)'}`} />
-          <Stat label="MER trade value / ISK supply" value={share(t.mer.trade_value, supply)} sub="all market trade CCP recorded" />
+          <Stat label="Official MER trade value" value={isk(t.mer.trade_value)} sub={`FC figure, ${merMonths.length === 1 ? merMonths[0].slice(0, 7) : `${merMonths.at(-1)?.slice(0, 7)} → ${merMonths[0]?.slice(0, 7)}`}${t.mer.complete ? '' : ' (partial)'}`} />
+          <Stat label="MER trade value / ISK supply" value={share(t.mer.trade_value, supply)} sub="all market trade FC recorded" />
           <Stat label="Eden Index coverage" value={share(t.total.isk, t.mer.trade_value)} sub={period === 'week' ? 'vs the latest MER month (weekly not published)' : 'of the official trade value for the same span'} />
           <Stat label="Regions with trades" value={num(t.regions.length)} sub={`${num(regions.filter((r) => r.active_orders > 0).length)} with live orders`} />
         </div>
       )}
       <div className="small muted" style={{ margin: '8px 2px 0' }}>
-        Totals sum ESI daily history (average price × units) for every item Eden Index holds history for: the site basket, the most-ordered items in each region and anything visitors open. Price-spike outlier days are excluded. CCP’s Monthly Economic Report (MER) figures cover all trade and are monthly only.
+        Totals sum ESI daily history (average price × units) for every item Eden Index holds history for: the site basket, the most-ordered items in each region and anything visitors open. Price-spike outlier days are excluded. The Monthly Economic Report (MER) figures from Fenris Creations cover all trade and are monthly only.
       </div>
 
       <div className="grid grid-4" style={{ marginTop: 16 }}>
@@ -86,7 +86,7 @@ export default function Regions() {
             { key: 'm3', label: 'm³ traded', num: true, render: (r) => m3(r.m3) },
             { key: 'units', label: 'Items traded', num: true, render: (r) => units(r.units) },
             { key: 'supply', label: '% ISK supply', num: true, value: (r) => r.isk, render: (r) => share(r.isk, supply), title: 'ISK traded as a share of the total ISK money supply (MER)' },
-            { key: 'mer_trade', label: 'MER trade value', num: true, render: (r) => isk(r.mer_trade), title: 'CCP Monthly Economic Report trade value for the same months' },
+            { key: 'mer_trade', label: 'MER trade value', num: true, render: (r) => isk(r.mer_trade), title: 'FC Monthly Economic Report trade value for the same months' },
             { key: 'active_orders', label: 'Live orders', num: true, render: (r) => num(r.active_orders) },
             { key: 'index', label: 'Eden Index', num: true, render: (r) => (r.index ? r.index.toFixed(1) : '—'), title: 'Basket price level vs Jita (100)' },
             { key: 'vs', label: 'vs Jita', num: true, value: (r) => (r.index ? r.index - 100 : null), render: (r) => (r.index ? <Delta value={r.index - 100} /> : '—') },

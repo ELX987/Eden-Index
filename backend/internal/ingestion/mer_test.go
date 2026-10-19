@@ -4,8 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,7 +66,7 @@ func TestMERImport(t *testing.T) {
 	defer srv.Close()
 
 	rep := &nopReporter{}
-	m := NewMERImporter(db, srv.URL, "test", 2)
+	m := NewMERImporter(db, "", srv.URL, "test", 2)
 	if err := m.Run(ctx, rep); err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +94,58 @@ func TestMERImport(t *testing.T) {
 	// A second run finds the month already loaded and the older one missing.
 	if err := m.Run(ctx, rep); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMERLocalFolder(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := service.NewDatabase("sqlite", filepath.Join(tmp, "mer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	dir := filepath.Join(tmp, "MER", "202609", "data")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var kills strings.Builder
+	kills.WriteString("kill_datetime,kill_solarsystem_id,victim_ship_type_id,ccp_isk_lost,ccp_isk_destroyed\n")
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&kills, "2026-09-14 21:%02d:00,30000142,587,1000,600\n", i)
+	}
+	kills.WriteString("2026-09-15 03:00:00,30000142,587,5,5\n")
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("money_supply.csv", "history_date,character_isk,corporation_isk,total_isk,isk_velocity,isk_velocity_wo_accessories\n2026-09-30,2,1,3,0.2,0.1\n")
+	write("static_solarsystems.csv", "solarsystem_id,solarsystem_name,solarsystem_metagroup,region_id,region_name\n30000142,Jita,High Sec,10000002,The Forge\n")
+	write("kill_dump.csv", kills.String())
+
+	m := NewMERImporter(db, filepath.Join(tmp, "MER"), "", "test", 12)
+	if err := m.Run(ctx, &nopReporter{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, v, _ := db.LatestMERValue(ctx, "money_supply", "total_isk"); v != 3 {
+		t.Fatalf("money supply from local folder: %v", v)
+	}
+	battles, _ := db.MERSeries(ctx, "battles", "", "", "", "", []string{"kills", "isk_lost"}, nil)
+	if len(battles) != 2 || battles[0].Day != "2026-09-14" || !strings.HasPrefix(battles[0].Key, "21:00 | Jita") {
+		t.Fatalf("battles %+v", battles)
+	}
+	if latest, _ := db.GetKV(ctx, "mer_latest"); latest != "202609" {
+		t.Fatalf("mer_latest %q", latest)
+	}
+	// Unchanged files are not re-imported; an edited report is.
+	write("money_supply.csv", "history_date,character_isk,corporation_isk,total_isk,isk_velocity,isk_velocity_wo_accessories\n2026-09-30,2,1,4,0.2,0.1\n")
+	future := time.Now().Add(time.Hour)
+	_ = os.Chtimes(filepath.Join(dir, "money_supply.csv"), future, future)
+	if err := m.Run(ctx, &nopReporter{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, v, _ := db.LatestMERValue(ctx, "money_supply", "total_isk"); v != 4 {
+		t.Fatalf("edited report not re-imported: %v", v)
 	}
 }

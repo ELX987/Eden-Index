@@ -13,13 +13,13 @@ regions and month over month.
 | Page | What it does |
 |---|---|
 | **Dashboard** | The *Eden Index*, a regional cost-of-goods index (basket price vs Jita), plus its monthly trend, Jita basket inflation, top monthly movers per region, and a hub price board for Jita, Amarr, Dodixie, Hek and Rens. |
-| **Market Browser** | Drill down Category → Subcategory → Item over CCP's full market tree. For any region and month: price vs Jita, month-over-month change, median stats per subcategory, 12-month category price-level and vs-Jita trend charts, CSV export. |
+| **Market Browser** | Drill down Category → Subcategory → Item over the full EVE market tree. For any region and month: price vs Jita, month-over-month change, median stats per subcategory, 12-month category price-level and vs-Jita trend charts, CSV export. |
 | **Item page** | Click-to-copy prices for pasting into the EVE client, a 7-day moving-average overlay, a day-of-week seasonality chart (price and volume by weekday vs the rest of the week), station-level prices and spreads at the five trade hubs, plus order-book stats in every region (robust p5 sell, best buy, stock, vs Jita), monthly and 30-day averages, 30-day trend and volatility (std-dev of daily returns), sell-price-by-region chart, multi-region daily/monthly price history, volume chart and monthly table. History is fetched on demand when you open an item. |
 | **Regional Compare** | Several items side by side across chosen regions (for example, *is it cheaper in sov null than in Jita?*): price matrix, relative-price chart, monthly trend. |
 | **Divergence Heatmap** | Items × regions matrix of % difference from Jita for any market group. |
 | **Trade Routes** | Arbitrage finder between two regions **or two hub stations** (e.g. Jita 4-4 → Amarr VIII), either selling instantly into buy orders or listing. Accounts for tax and broker fees, caps listing volume by known demand, and shows ISK/m³. Hub-to-hub routes show safest/shortest jump counts and profit per jump. |
-| **Regions** | Every region with live order counts and its Eden Index, plus ISK, m³ and units traded (all regions and per region) and the share of the total ISK money supply traded, over a weekly, monthly, quarterly or yearly window, next to CCP's official MER trade value. Each region page shows the same totals, movers, and import/export opportunities against Jita. |
-| **Economics** | CCP's Monthly Economic Report, imported automatically: money supply and velocity; mining of asteroid ore, ice, moon materials and gas by security band and region; production and destruction values; kills, ISK lost and the most destroyed hulls (aggregated from the MER kill dump); ISK sinks and faucets; commodity faucets; CCP's price indices; and per-region key figures. |
+| **Regions** | Every region with live order counts and its Eden Index, plus ISK, m³ and units traded (all regions and per region) and the share of the total ISK money supply traded, over a weekly, monthly, quarterly or yearly window, next to the official MER trade value. Each region page shows the same totals, movers, and import/export opportunities against Jita. |
+| **Economics** | The Monthly Economic Report (MER) from Fenris Creations (FC, formerly CCP), imported automatically: money supply and velocity; mining of asteroid ore, ice, moon materials and gas by security band and region; production and destruction values; kills, ISK lost and the most destroyed hulls (aggregated from the MER kill dump); ISK sinks and faucets; commodity faucets; CCP's price indices; and per-region key figures. |
 | **Appraisal** | Paste an inventory or contract window, an EFT fitting, a multibuy list or `qty name` lines. It values everything at any hub or region, shows totals at all five hubs (where to sell), the best hub to dump each item into buy orders, and the total m³. |
 | **Price Alerts** | Alerts on sell (p5), sell min or best buy for any item in a region or hub station, such as "Large Skill Injector drops below 700M in Jita 4-4". They are **stored in the visitor's browser** and checked against the public order books while a tab is open (optional desktop notifications). They fire once per crossing. |
 | **Watchlist** | A personal watchlist **stored in the visitor's browser**, with CSV import/export. It can replace the site basket for the dashboard's Jita basket and Eden Index evaluation. The site-wide basket (items whose full history is refreshed every cycle) is managed by the admin. |
@@ -107,7 +107,7 @@ All settings are environment variables:
 | `EDEN_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `EDEN_DB_DSN` | `eden-index.db` | SQLite file path, or e.g. `postgres://user:pass@host:5432/db?sslmode=disable` |
 | `EDEN_FRONTEND_DIR` | `../frontend/dist` | Built frontend to serve (optional) |
-| `EDEN_USER_AGENT` | generic | **Please set** to include contact info, as CCP asks for this |
+| `EDEN_USER_AGENT` | generic | **Please set** to include contact info, as FC (formerly CCP) asks for this |
 | `EDEN_ESI_RPS` | `15` | Max ESI requests per second |
 | `EDEN_ESI_CONCURRENCY` | `8` | Max in-flight ESI requests |
 | `EDEN_SNAPSHOT_INTERVAL` | `1h` | Order-book refresh interval |
@@ -124,7 +124,8 @@ All settings are environment variables:
 | `EDEN_HISTORY_SWEEP` | `150` | Daily history for the top N most-ordered items per region, behind the regional trade totals (`0` = off) |
 | `EDEN_NO_MER` | | `1` = disable the Monthly Economic Report importer |
 | `EDEN_MER_BACKFILL` | `12` | Months of regional MER data to import on first run (~70 MB download each) |
-| `EDEN_MER_BASE` | CCP CDN | Where `EVEOnline_MER_YYYYMM.zip` files are fetched from |
+| `EDEN_MER_DIR` | `../MER` | Folder of extracted reports, one `YYYYMM/` subfolder each (see [MER/README.md](MER/README.md)); imported before anything is downloaded |
+| `EDEN_MER_BASE` | FC CDN | Where `EVEOnline_MER_YYYYMM.zip` files are fetched from |
 | `EDEN_CONTRACT_REGIONS` | the five hub regions | Comma-separated region ids to scan for public contracts, or `all` |
 | `EDEN_CONTRACT_INTERVAL` | `30m` | Contract scan interval (ESI caches public contracts for 30 minutes) |
 | `EDEN_CONTRACT_ITEM_BUDGET` | `4000` | Max contract item lists fetched per scan; the first scans of a busy region take a few rounds |
@@ -201,7 +202,7 @@ EDEN_TEST_PG_DSN="postgres://eden:eden@localhost:5432/eden_test?sslmode=disable"
 
 ## Notes & limitations
 
-- **PLEX** trades on CCP's global PLEX market, not regional order books, so it does not appear in regional data.
+- **PLEX** trades on FC's global PLEX market, not regional order books, so it does not appear in regional data.
 - Only **public** data is used. Orders inside private citadels are not visible to ESI's public endpoints.
 - Region-wide comparisons aggregate all stations in a region. The five empire hub stations are additionally tracked at station level.
 - **Contracts**: only public contracts are visible without login (no character, corporation or alliance-only contracts). Courier routes to or from player structures cannot be resolved, and auctions are valued at their buyout, or at the starting bid when there is none (current bids need no login but are not fetched yet).
@@ -228,6 +229,6 @@ Visitors have no accounts. Watchlists, price alerts, appraisal text, dashboard l
 
 ## License & credits
 
-Eden Index is released under the [MIT License](LICENSE). Vibe coded by [Larrett G Yassavi](https://evewho.com/character/2112358875) with Claude AI tools.
+Eden Index is free, open source software under the [MIT License](LICENSE). Developed by [Larrett G Yassavi](https://evewho.com/character/2112358875) using Claude by Anthropic.
 
-EVE Online and all related materials are trademarks of CCP hf. Eden Index is not affiliated with or endorsed by CCP.
+EVE Online and all related names, logos and materials are trademarks and intellectual property of Fenris Creations (FC) and of CCP hf. (CCP Games, originally Crowd Control Productions), as the company was known before it became Fenris Creations. Eden Index is not affiliated with or endorsed by Fenris Creations or CCP.

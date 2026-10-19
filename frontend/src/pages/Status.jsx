@@ -17,7 +17,7 @@ export default function Status() {
       <div className="page-head">
         <div>
           <h1>Data sources</h1>
-          <p>Where Eden Index gets its data and how fresh it is. Everything comes from CCP&apos;s public EVE Swagger Interface (ESI) and the public Monthly Economic Report. No login or character data is used.</p>
+          <p>Where Eden Index gets its data and how fresh it is. Everything comes from the public EVE Swagger Interface (ESI) and Monthly Economic Report of Fenris Creations (FC, formerly CCP). No login or character data is used.</p>
         </div>
         {admin && <Link className="ghost" to="/admin">Admin panel →</Link>}
       </div>

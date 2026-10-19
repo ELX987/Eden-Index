@@ -157,7 +157,7 @@ const maxSeriesRows = 60000
 var merDatasets = map[string]bool{
 	"money_supply": true, "mpd": true, "mining_band": true, "moon_class": true, "sinks_faucets": true,
 	"commodity_faucets": true, "indices": true, "region_figures": true, "mining_region": true,
-	"moon_region": true, "kills_daily": true, "kills_region": true, "kills_ship": true,
+	"moon_region": true, "kills_daily": true, "kills_region": true, "kills_ship": true, "battles": true,
 }
 
 func validDay(d string) bool {

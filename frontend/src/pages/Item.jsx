@@ -57,7 +57,7 @@ export default function Item() {
               <div className="muted small" style={{ marginTop: 4 }}>
                 Type ID {id}
                 {t?.packaged_volume ? <> · {t.packaged_volume.toLocaleString()} m³ packaged</> : null}
-                {t?.average_price ? <> · CCP average {iskFull(t.average_price)}</> : null}
+                {t?.average_price ? <> · FC average {iskFull(t.average_price)}</> : null}
               </div>
             </div>
           </div>
