@@ -347,6 +347,14 @@ func (m *MERImporter) importFiles(ctx context.Context, rep JobReporter, month ti
 		}
 		rep.AddItems(n)
 	}
+	if full {
+		if f, ok := files["static_solarsystems.csv"]; ok {
+			rep.Progress("importing static solar systems " + month.Format("2006-01"))
+			if err := m.DB.LoadSolarSystemsFromOpen(ctx, f.Open); err != nil {
+				rep.Error("MER static_solarsystems.csv", err)
+			}
+		}
+	}
 	if f, ok := files["kill_dump.csv"]; ok {
 		rep.Progress("aggregating MER kill dump " + month.Format("2006-01"))
 		n, err := m.importKills(ctx, f, files["static_solarsystems.csv"], month)

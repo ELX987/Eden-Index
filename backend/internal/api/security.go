@@ -173,6 +173,36 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 }
 
 // ---------------------------------------------------------------------------
+// Concurrency limiting
+
+// concurrency caps simultaneous API requests. If the server is saturated it
+// waits up to two seconds for a slot and then returns 429 with Retry-After,
+// which lets the client back off rather than piling requests onto a database
+// that cannot serve them. Health is exempt so monitors keep working.
+func (s *Server) concurrency(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		select {
+		case s.inflight <- struct{}{}:
+			defer func() { <-s.inflight }()
+			next.ServeHTTP(w, r)
+		default:
+			select {
+			case s.inflight <- struct{}{}:
+				defer func() { <-s.inflight }()
+				next.ServeHTTP(w, r)
+			case <-time.After(2 * time.Second):
+				w.Header().Set("Retry-After", "2")
+				writeErr(w, http.StatusTooManyRequests, "server busy; retry shortly")
+			}
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
 // CORS
 
 // cors only answers cross-origin requests from EDEN_CORS_ORIGIN. The bundled

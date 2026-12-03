@@ -23,7 +23,7 @@ import (
 
 func main() {
 	printSchema := flag.String("print-schema", "", "print the SQL schema for a dialect (sqlite|postgres) and exit")
-	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer) and exit")
+	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability) and exit")
 	flag.Parse()
 
 	if *printSchema != "" {
@@ -36,6 +36,9 @@ func main() {
 	log.SetOutput(io.MultiWriter(os.Stderr, logs))
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("configuration: %v", err)
+	}
 	db, err := service.NewDatabase(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
 		log.Fatalf("database: %v", err)

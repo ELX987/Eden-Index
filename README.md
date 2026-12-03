@@ -17,6 +17,9 @@ regions and month over month.
 | **Item page** | Click-to-copy prices for pasting into the EVE client, a 7-day moving-average overlay, a day-of-week seasonality chart (price and volume by weekday vs the rest of the week), station-level prices and spreads at the five trade hubs, plus order-book stats in every region (robust p5 sell, best buy, stock, vs Jita), monthly and 30-day averages, 30-day trend and volatility (std-dev of daily returns), sell-price-by-region chart, multi-region daily/monthly price history, volume chart and monthly table. History is fetched on demand when you open an item. |
 | **Regional Compare** | Several items side by side across chosen regions (for example, *is it cheaper in sov null than in Jita?*): price matrix, relative-price chart, monthly trend. |
 | **Divergence Heatmap** | Items × regions matrix of % difference from Jita for any market group. |
+| **Cross-Market Gaps** | Compares the sell book of a region against each trade hub and ranks profitable buy-hub/sell-region routes by gap, liquidity, order depth and confidence. Includes one-item detail and a live snapshot. |
+| **System Threat** | 0-100 vulnerability scores for solar systems, built from the last 30 days of MER battles, contract activity and regional production/destruction/bounty figures. A constellation map plus component breakdown (military, economic, political, security risk). |
+| **Price Forecast** | Damped Holt-trend forecasts of the 30-day average for items with enough trade history, with 80% and 95% model intervals, predicted sell/buy prices and a confidence score. |
 | **Trade Routes** | Arbitrage finder between two regions **or two hub stations** (e.g. Jita 4-4 → Amarr VIII), either selling instantly into buy orders or listing. Accounts for tax and broker fees, caps listing volume by known demand, and shows ISK/m³. Hub-to-hub routes show safest/shortest jump counts and profit per jump. |
 | **Regions** | Every region with live order counts and its Eden Index, plus ISK, m³ and units traded (all regions and per region) and the share of the total ISK money supply traded, over a weekly, monthly, quarterly or yearly window, next to the official MER trade value. Each region page shows the same totals, movers, and import/export opportunities against Jita. |
 | **Economics** | The Monthly Economic Report (MER) from Fenris Creations (FC, formerly CCP), imported automatically: money supply and velocity; mining of asteroid ore, ice, moon materials and gas by security band and region; production and destruction values; kills, ISK lost and the most destroyed hulls (aggregated from the MER kill dump); ISK sinks and faucets; commodity faucets; CCP's price indices; and per-region key figures. |
@@ -93,7 +96,7 @@ docker compose --profile postgres up -d --build  # also starts PostgreSQL (see c
 ### CLI helpers
 
 ```bash
-go run ./cmd -run static            # run one ingestion job and exit (static|snapshots|history|prices|rollup|contracts|sweep|mer)
+go run ./cmd -run static            # run one ingestion job and exit (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability)
 go run ./cmd -print-schema postgres # print the SQL schema (also in database/schema.sql)
 ```
 
@@ -120,6 +123,7 @@ All settings are environment variables:
 | `EDEN_ADMIN_TOKEN` | *(empty)* | Optional static token for scripts (`X-Admin-Token` or `Authorization: Bearer`) |
 | `EDEN_TRUST_PROXY` | | `1` behind a reverse proxy: use `X-Forwarded-For`/`X-Forwarded-Proto` for client IPs, Secure cookies and HSTS |
 | `EDEN_RATE_LIMIT` · `EDEN_RATE_BURST` | `10` · `60` | Per-IP API token bucket (requests/s, burst). Expensive endpoints cost more tokens |
+| `EDEN_API_CONCURRENCY` | `16` | Max in-flight API requests; the API returns `429` + `Retry-After` when saturated instead of queueing behind the database |
 | `EDEN_CORS_ORIGIN` | *(none)* | Extra origin allowed to call `/api` cross-site (the bundled frontend is same-origin and needs none) |
 | `EDEN_HISTORY_SWEEP` | `150` | Daily history for the top N most-ordered items per region, behind the regional trade totals (`0` = off) |
 | `EDEN_NO_MER` | | `1` = disable the Monthly Economic Report importer |
@@ -152,6 +156,9 @@ All endpoints are `GET` and return JSON unless noted. Add `format=csv` to `group
 | `/api/v1/movers?region=&month=` | Monthly gainers / decliners / most traded |
 | `/api/v1/heatmap?group=&regions=&max=` | Divergence-from-Jita matrix |
 | `/api/v1/arbitrage?from=&to=&mode=instant\|list&tax=&broker=&min_margin=` | Trade opportunities |
+| `/api/v1/crossmarket/gap?typeId=&regionId=&hubId=` · `/api/v1/crossmarket/gaps?regionId=&hubId=&minGap=&limit=` | Region-vs-hub sell-book gaps with fees, liquidity/order confidence; live single lookup, stored ranked list |
+| `/api/v1/system/vulnerability/{id}` · `/api/v1/system/vulnerability?regionId=&minScore=&tier=&limit=` | Live/30-day vulnerability score for one system, or the stored leaderboard with military/economic/political/security-risk components |
+| `/api/v1/prediction/{typeId}/{regionId}` · `/api/v1/predictions?regionId=&minConfidence=&limit=` | 30-day damped-Holt forecast with 80/95% intervals; stored top predictions |
 | `/api/v1/index?months=` | Eden Index per region (+ monthly series) |
 | `POST /api/v1/appraisal {text, location}` | Value a pasted item list at a hub station or region, plus totals at every hub |
 | `/api/v1/regions/trade?period=week\|month\|quarter\|year` | ISK, units and m³ traded per region and in total, money supply and MER trade value |
@@ -180,8 +187,9 @@ backend/
                               (contracts.go + contract_analysis.go: contract storage, valuation, scoring, indexes)
   internal/api/               REST handlers, middleware, static frontend serving
 frontend/src/
-  pages/                      Dashboard, MarketBrowser, Item, Compare, Heatmap, Trade, Regions, Region, Economics,
-                              Watchlist, Alerts, Appraisal, Status, Admin, About
+  pages/                      Dashboard, MarketBrowser, Item, Compare, Heatmap, Trade, CrossMarket,
+                               Vulnerability, Prediction, Regions, Region, Economics, Watchlist, Alerts,
+                               Appraisal, Status, Admin, About
   local.js                    browser-only watchlist and price alerts (localStorage)
   pages/contracts/            contract mode: Overview, Opportunities, Detail, Items, Liquidity, Couriers
   components/                 Layout, search, tables, selectors, chart helpers

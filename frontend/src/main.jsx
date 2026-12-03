@@ -12,6 +12,9 @@ const Item = lazy(() => import('./pages/Item.jsx'))
 const Compare = lazy(() => import('./pages/Compare.jsx'))
 const Heatmap = lazy(() => import('./pages/Heatmap.jsx'))
 const Trade = lazy(() => import('./pages/Trade.jsx'))
+const CrossMarket = lazy(() => import('./pages/CrossMarket.jsx'))
+const Vulnerability = lazy(() => import('./pages/Vulnerability.jsx'))
+const Prediction = lazy(() => import('./pages/Prediction.jsx'))
 const Regions = lazy(() => import('./pages/Regions.jsx'))
 const Region = lazy(() => import('./pages/Region.jsx'))
 const Watchlist = lazy(() => import('./pages/Watchlist.jsx'))
@@ -41,6 +44,11 @@ createRoot(document.getElementById('root')).render(
           <Route path="compare" element={<Compare />} />
           <Route path="heatmap" element={<Heatmap />} />
           <Route path="trade" element={<Trade />} />
+          <Route path="cross-market" element={<CrossMarket />} />
+          <Route path="vulnerability" element={<Vulnerability />} />
+          <Route path="vulnerability/:id" element={<Vulnerability />} />
+          <Route path="prediction" element={<Prediction />} />
+          <Route path="prediction/:typeId/:regionId" element={<Prediction />} />
           <Route path="regions" element={<Regions />} />
           <Route path="regions/:id" element={<Region />} />
           <Route path="watchlist" element={<Watchlist />} />

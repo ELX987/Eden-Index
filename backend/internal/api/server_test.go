@@ -44,6 +44,7 @@ func newTestServerDB(t *testing.T, token string) (http.Handler, *service.Databas
 	_ = db.ReplaceSnapshot(ctx, 10000043, day, []service.Snapshot{{TypeID: 34, SellMin: f(4.4), SellP5: f(4.5), BuyMax: f(4.6), BuyP5: f(4.6), SellVolume: 1000, BuyVolume: 1000}})
 	_ = db.SetRegionSnapshotMeta(ctx, 10000002, day, 1, 1)
 	_ = db.SetRegionSnapshotMeta(ctx, 10000043, day, 1, 1)
+	_ = db.ReplaceSnapshot(ctx, service.ReferenceHub, day, []service.Snapshot{{TypeID: 34, SellMin: f(3.95), SellP5: f(4), BuyMax: f(3.8), SellVolume: 1000}})
 	_ = db.ReplaceHistory(ctx, 10000002, 34, []service.HistoryRow{{Day: day, Average: 4, Highest: 4, Lowest: 4, Volume: 10}})
 	_ = db.TrackType(ctx, 34, "default")
 	pv := 0.01
@@ -86,6 +87,10 @@ func TestEndpoints(t *testing.T) {
 		"/api/v1/arbitrage?from=10000002&to=10000043&min_margin=1",
 		"/api/v1/index",
 		"/api/v1/tracked",
+		"/api/v1/crossmarket/gap?typeId=34&regionId=10000043",
+		"/api/v1/crossmarket/gaps?regionId=10000002",
+		"/api/v1/system/vulnerability",
+		"/api/v1/predictions?regionId=10000002",
 	}
 	for _, p := range paths {
 		rec := get(t, h, p)

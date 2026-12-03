@@ -81,6 +81,12 @@ export const api = {
   deleteAlert: (id) => request(`/alerts/${id}`, { method: 'DELETE' }),
   runJob: (name) => request(`/admin/jobs/${name}/run`, { method: 'POST' }),
   appraisal: (text, location) => request('/appraisal', { method: 'POST', body: JSON.stringify({ text, location }) }),
+  crossMarketGap: (params) => request(`/crossmarket/gap${qs(params)}`),
+  crossMarketGaps: (params) => request(`/crossmarket/gaps${qs(params)}`),
+  systemVulnerability: (id) => request(`/system/vulnerability/${id}`),
+  systemVulnerabilities: (params) => request(`/system/vulnerability${qs(params)}`),
+  prediction: (typeId, regionId) => request(`/prediction/${typeId}/${regionId}`),
+  predictions: (params) => request(`/predictions${qs(params)}`),
   contracts: {
     config: () => request('/contracts/config'),
     overview: (params) => request(`/contracts/overview${qs(params)}`),

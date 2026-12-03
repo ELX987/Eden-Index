@@ -108,7 +108,7 @@ func SchemaSQL(driver string) string {
 	if driver == "postgres" {
 		autoID = "BIGSERIAL PRIMARY KEY"
 	}
-	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema, "{{AUTOID}}", autoID)
+	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL(), "{{AUTOID}}", autoID)
 }
 
 // Dates are stored as ISO-8601 TEXT ('YYYY-MM-DD', timestamps in RFC3339) so

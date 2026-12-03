@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -19,11 +20,12 @@ type Config struct {
 	// EDEN_ADMIN_PASSWORD, admin panel password. When neither it nor
 	// EDEN_ADMIN_TOKEN is set a random password is generated at startup and
 	// printed to the server log, so admin features are never left open.
-	AdminPassword string
-	CORSOrigin    string  // EDEN_CORS_ORIGIN, extra origin allowed to call the API cross-site (default none: same origin only)
-	TrustProxy    bool    // EDEN_TRUST_PROXY=1 when behind a reverse proxy that sets X-Forwarded-For / X-Forwarded-Proto
-	RateLimit     float64 // EDEN_RATE_LIMIT, sustained API requests per second per client IP (default 10)
-	RateBurst     int     // EDEN_RATE_BURST, burst size per client IP (default 60)
+	AdminPassword  string
+	CORSOrigin     string  // EDEN_CORS_ORIGIN, extra origin allowed to call the API cross-site (default none: same origin only)
+	TrustProxy     bool    // EDEN_TRUST_PROXY=1 when behind a reverse proxy that sets X-Forwarded-For / X-Forwarded-Proto
+	RateLimit      float64 // EDEN_RATE_LIMIT, sustained API requests per second per client IP (default 10)
+	RateBurst      int     // EDEN_RATE_BURST, burst size per client IP (default 60)
+	APIConcurrency int     // EDEN_API_CONCURRENCY, max in-flight API requests (default 16)
 
 	// Database
 	DBDriver string // EDEN_DB_DRIVER: "sqlite" (default) or "postgres"
@@ -66,15 +68,16 @@ var DefaultContractRegions = []int{10000002, 10000043, 10000032, 10000042, 10000
 // Load reads configuration from the environment.
 func Load() *Config {
 	return &Config{
-		ListenAddr:    env("EDEN_LISTEN", ":8080"),
-		FrontendDir:   env("EDEN_FRONTEND_DIR", "../frontend/dist"),
-		AdminToken:    env("EDEN_ADMIN_TOKEN", ""),
-		AdminUser:     env("EDEN_ADMIN_USER", "admin"),
-		AdminPassword: env("EDEN_ADMIN_PASSWORD", ""),
-		CORSOrigin:    env("EDEN_CORS_ORIGIN", ""),
-		TrustProxy:    envBool("EDEN_TRUST_PROXY"),
-		RateLimit:     envFloat("EDEN_RATE_LIMIT", 10),
-		RateBurst:     envInt("EDEN_RATE_BURST", 60),
+		ListenAddr:     env("EDEN_LISTEN", ":8080"),
+		FrontendDir:    env("EDEN_FRONTEND_DIR", "../frontend/dist"),
+		AdminToken:     env("EDEN_ADMIN_TOKEN", ""),
+		AdminUser:      env("EDEN_ADMIN_USER", "admin"),
+		AdminPassword:  env("EDEN_ADMIN_PASSWORD", ""),
+		CORSOrigin:     env("EDEN_CORS_ORIGIN", ""),
+		TrustProxy:     envBool("EDEN_TRUST_PROXY"),
+		RateLimit:      envFloat("EDEN_RATE_LIMIT", 10),
+		RateBurst:      envInt("EDEN_RATE_BURST", 60),
+		APIConcurrency: envInt("EDEN_API_CONCURRENCY", 16),
 
 		DBDriver: strings.ToLower(env("EDEN_DB_DRIVER", "sqlite")),
 		DBDSN:    env("EDEN_DB_DSN", "eden-index.db"),
@@ -163,4 +166,49 @@ func envDuration(key string, def time.Duration) time.Duration {
 		return v
 	}
 	return def
+}
+
+// Validate checks the loaded configuration before the server starts. It is
+// deliberately strict: a typo in EDEN_ESI_RPS should fail at startup, not
+// silently fall back to a different behaviour in the field.
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.ListenAddr) == "" {
+		return fmt.Errorf("EDEN_LISTEN must not be empty")
+	}
+	switch c.DBDriver {
+	case "sqlite", "sqlite3", "postgres", "postgresql", "pgx":
+	default:
+		return fmt.Errorf("EDEN_DB_DRIVER must be sqlite or postgres, got %q", c.DBDriver)
+	}
+	if c.ESIRate <= 0 {
+		return fmt.Errorf("EDEN_ESI_RPS must be greater than 0")
+	}
+	if c.ESIConcurrency < 1 {
+		return fmt.Errorf("EDEN_ESI_CONCURRENCY must be at least 1")
+	}
+	if c.RateLimit < 0 {
+		return fmt.Errorf("EDEN_RATE_LIMIT must be zero or greater")
+	}
+	if c.RateBurst < 1 {
+		return fmt.Errorf("EDEN_RATE_BURST must be at least 1")
+	}
+	if c.APIConcurrency < 1 {
+		return fmt.Errorf("EDEN_API_CONCURRENCY must be at least 1")
+	}
+	if c.SnapshotInterval <= 0 || c.HistoryInterval <= 0 || c.StaticInterval <= 0 || c.ContractInterval < 0 {
+		return fmt.Errorf("ingestion intervals must be positive (contract interval may be zero to disable)")
+	}
+	if c.SnapshotRetain < 0 {
+		return fmt.Errorf("EDEN_SNAPSHOT_RETAIN_DAYS must be zero or greater")
+	}
+	if c.HistorySweep < 0 {
+		return fmt.Errorf("EDEN_HISTORY_SWEEP must be zero or greater")
+	}
+	if c.MERBackfill < 0 {
+		return fmt.Errorf("EDEN_MER_BACKFILL must be zero or greater")
+	}
+	if strings.TrimSpace(c.UserAgent) == "" {
+		return fmt.Errorf("EDEN_USER_AGENT must not be empty")
+	}
+	return nil
 }

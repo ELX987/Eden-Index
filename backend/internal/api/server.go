@@ -48,6 +48,10 @@ type Server struct {
 
 	auth    *adminAuth
 	limiter *ipLimiter
+	// inflight caps how many requests can be executing at once. When the
+	// database is saturated the API sheds load with a 429 instead of letting
+	// it queue behind every client.
+	inflight chan struct{}
 	// Logs, when set, backs the admin panel's server log view.
 	Logs interface{ Lines() []string }
 }
@@ -59,7 +63,8 @@ type cacheEntry struct {
 
 func NewServer(cfg *config.Config, db *service.Database, an *service.Analysis, ing *ingestion.Ingestor, w *ingestion.Worker) *Server {
 	return &Server{cfg: cfg, db: db, analysis: an, ing: ing, worker: w, started: time.Now(),
-		auth: newAdminAuth(cfg.AdminUser, cfg.AdminPassword, cfg.AdminToken)}
+		auth:     newAdminAuth(cfg.AdminUser, cfg.AdminPassword, cfg.AdminToken),
+		inflight: make(chan struct{}, max(cfg.APIConcurrency, 1))}
 }
 
 // Handler builds the HTTP handler tree.
@@ -104,13 +109,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/alerts/{id}", s.admin(s.deleteAlert))
 	s.contractRoutes(mux)
 	s.economicsRoutes(mux)
+	s.crossMarketRoutes(mux)
+	s.vulnerabilityRoutes(mux)
+	s.predictionRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown endpoint")
 	})
 	if fe := s.frontend(); fe != nil {
 		mux.Handle("/", fe)
 	}
-	return s.logging(s.securityHeaders(s.cors(s.rateLimit(gzipMiddleware(mux)))))
+	return s.logging(s.securityHeaders(s.cors(s.rateLimit(s.concurrency(gzipMiddleware(mux))))))
 }
 
 // ---------------------------------------------------------------------------

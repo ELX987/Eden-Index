@@ -107,15 +107,27 @@ All four phases of the original plan are implemented. See `README.md` for usage.
 | Feature 2: Deep dive Category → Subcategory → Item | ✅ Market Browser + Item page |
 | Feature 3: Regional comparison view | ✅ Compare page + per-item regional table |
 | Feature 4: Data source monitoring | ✅ Data Sources page (`/api/v1/status`) |
-| Feature 5: REST API (`/api/v1/market?region=&category=&month=`) | ✅ Plus ~20 more endpoints, CSV export, admin-token-protected mutations |
-| Extras | ✅ Eden Index (regional cost-of-goods index), trade route / arbitrage finder, region pages, watchlist, Docker image + compose, unit tests (SQLite + Postgres) |
+| Feature 5: REST API (`/api/v1/market?region=&category=&month=`) | ✅ Plus ~25 more endpoints, CSV export, admin-token-protected mutations |
+| Feature 6: Cross-market gap finder | ✅ `/crossmarket/gap` and `/crossmarket/gaps` with liquidity/order confidence; scheduled every 6h |
+| Feature 7: System vulnerability scoring | ✅ `/system/vulnerability/{id}` and leaderboard from 30 days of battles, contracts and region figures; scheduled daily |
+| Feature 8: Predictive market depth | ✅ Damped-Holt 30-day forecasts with 80/95% intervals; `/prediction/{typeId}/{regionId}` and `/predictions`; scheduled every 6h |
+| Extras | ✅ Eden Index (regional cost-of-goods index), trade route / arbitrage finder, region pages, watchlist, Docker image + compose, unit tests (SQLite + Postgres), typed API errors, concurrency/429 limiting, config validation |
 
 ### Ideas for next steps
 - ~~Station-level hub pricing~~ ✅ done: hub tables on item pages, hub board, hub-to-hub trade routes.
 - ~~Jump-distance aware trade routes~~ ✅ hub-to-hub jump counts + profit per jump (region-to-region still TODO).
-- ~~Volatility metrics & alerting~~ ✅ 30-day volatility/trend per region; price alerts with webhook delivery. (Seasonality analysis still open.)
+- ~~Volatility metrics & alerting~~ ✅ 30-day volatility/trend per region; price alerts with webhook delivery.
 - ~~Seasonality analysis~~ ✅ day-of-week price/volume pattern on item pages.
 - Manufacturing margin view (needs blueprint data from the SDE).
+
+### Update 2026-11-29: Analysis pass (report follow-up)
+The three roadmap features from the code review are now implemented end to end, with the hardening items that could be done safely without a risky refactor:
+
+- **Cross-market gap finder** (`/cross-market/gap`, `/cross-market/gaps`): live region-vs-hub sell-book comparison with fees, liquidity/order confidence, storage of the best gaps and a 6-hour ingestion job. The report's table, API, ingestion hook and scoring model are all present.
+- **System vulnerability scoring** (`/system/vulnerability/{id}`, `/system/vulnerability`): 0-100 weighted score (military 35%, economic 30%, political 20%, security 15%) from MER battles, active contract activity and regional production/destruction/bounty data; static solar-system geometry and security imported from the MER CSVs; daily ingestion job; constellation map and component breakdown in the UI.
+- **Predictive market depth** (`/prediction/{typeId}/{regionId}`, `/predictions`): damped Holt linear trend on log prices with 80/95% intervals, predicted sell/buy prices and a confidence score; every 6-hour job forecasts the active order books.
+- **Hardening**: typed service errors mapped to 400/404 (instead of every failure being a 500), config validation at startup, an in-flight concurrency cap with `429` + `Retry-After`, context-aware prediction/gap calls, and idempotent upserts for the new analysis tables.
+- **Tests**: backend unit/integration tests for all three features plus config validation; frontend pure-helper tests; full `go test`, `go vet`, `npm test`, `npm run lint`, `npm run build` clean.
 
 ### Update 2026-10-13
 - **Appraisal tool** (`/appraisal`, `POST /api/v1/appraisal`): values pasted inventory, contract, EFT and multibuy text at any hub or region, with totals at all five hubs.

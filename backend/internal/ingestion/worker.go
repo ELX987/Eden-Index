@@ -18,13 +18,15 @@ import (
 
 // Job names.
 const (
-	JobStatic    = "static"
-	JobSnapshots = "snapshots"
-	JobHistory   = "history"
-	JobPrices    = "prices"
-	JobRollup    = "rollup"
-	JobContracts = "contracts"
-	JobSweep     = "sweep"
+	JobStatic      = "static"
+	JobSnapshots   = "snapshots"
+	JobHistory     = "history"
+	JobPrices      = "prices"
+	JobRollup      = "rollup"
+	JobContracts   = "contracts"
+	JobSweep       = "sweep"
+	JobCrossmarket = "crossmarket"
+	JobPrediction  = "prediction"
 )
 
 // JobInfo describes a scheduled job for the status API.
@@ -129,6 +131,11 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 			return w.runContracts(ctx, rep, copt)
 		})
 	}
+	// Analysis passes are pure DB reads over data the other jobs already
+	// collected. They run on a slower cadence than the snapshots they read.
+	w.add(JobCrossmarket, 6*time.Hour, w.runCrossMarketJob)
+	w.add(JobPrediction, 6*time.Hour, w.runPredictionJob)
+	w.add(JobVulnerability, 24*time.Hour, w.runVulnerabilityJob)
 	return w
 }
 

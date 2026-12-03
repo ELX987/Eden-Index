@@ -15,6 +15,8 @@ const NAV = [
     ['/compare', 'Regional Compare', 'M4 20V10M10 20V4M16 20v-8M22 20H2'],
     ['/heatmap', 'Divergence Heatmap', 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
     ['/trade', 'Trade Routes', 'M4 7h13l-3-3M20 17H7l3 3'],
+    ['/cross-market', 'Cross-Market Gaps', 'M3 6h18M3 12h18M3 18h10M15 15l3 3-3 3'],
+    ['/vulnerability', 'System Threat', 'M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z'],
     ['/regions', 'Regions', 'M12 2a10 10 0 100 20 10 10 0 000-20zM2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20'],
   ]],
   ['Economics', [
@@ -27,6 +29,7 @@ const NAV = [
   ]],
   ['Tools', [
     ['/appraisal', 'Appraisal', 'M9 4h6l1 3H8zM6 7h12v13H6zM9 12h6M9 16h4'],
+    ['/prediction', 'Price Forecast', 'M3 17l6-6 4 4 8-8M14 7h7v7'],
     ['/watchlist', 'Watchlist', 'M12 17l-5 3 1-6-4-4 6-1 2-5 2 5 6 1-4 4 1 6z'],
     ['/alerts', 'Price Alerts', 'M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9M10 21h4'],
     ['/status', 'Data Sources', 'M4 6h16v4H4zM4 14h16v4H4zM7 8h.01M7 16h.01'],
