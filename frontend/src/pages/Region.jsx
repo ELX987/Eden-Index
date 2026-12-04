@@ -1,6 +1,6 @@
 import { Link, useParams } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { api, FORGE } from '../api.js'
+import { api, FORGE, PLEX_REGION } from '../api.js'
 import { useApi, usePersistentState, useRegions } from '../hooks.js'
 import { ago, isk, monthLabel, num } from '../format.js'
 import { Card, ChartTooltip, Delta, Loading, SortTable, SpacePill, Stat, TypeLink } from '../components/ui.jsx'
@@ -14,8 +14,9 @@ export default function Region() {
   const index = useApi(() => api.index({ months: 12 }), [])
   const movers = useApi(() => api.movers({ region: id, limit: 10 }), [id])
   const isRef = id === FORGE
-  const imports = useApi(() => (isRef ? Promise.resolve(null) : api.arbitrage({ from: FORGE, to: id, mode: 'list', min_margin: 15, limit: 25 })), [id])
-  const exports = useApi(() => (isRef ? Promise.resolve(null) : api.arbitrage({ from: id, to: FORGE, mode: 'instant', min_margin: 5, limit: 25 })), [id])
+  const isPlex = id === PLEX_REGION
+  const imports = useApi(() => (isRef || isPlex ? Promise.resolve(null) : api.arbitrage({ from: FORGE, to: id, mode: 'list', min_margin: 15, limit: 25 })), [id])
+  const exports = useApi(() => (isRef || isPlex ? Promise.resolve(null) : api.arbitrage({ from: id, to: FORGE, mode: 'instant', min_margin: 5, limit: 25 })), [id])
   const [period, setPeriod] = usePersistentState('regions.period', 'month')
   const trade = useApi(() => api.regionTrade(period), [period])
   const tr = trade.data?.regions?.find((x) => x.region_id === id)
@@ -34,7 +35,7 @@ export default function Region() {
         </div>
         <div className="row">
           <Link to={`/market?region=${id}`}><button className="ghost">Browse market</button></Link>
-          {!isRef && <Link to={`/trade?from=${FORGE}&to=${id}`}><button className="ghost">Trade routes from Jita</button></Link>}
+          {!isRef && !isPlex && <Link to={`/trade?from=${FORGE}&to=${id}`}><button className="ghost">Trade routes from Jita</button></Link>}
         </div>
       </div>
       <div className="grid grid-4">
@@ -52,7 +53,7 @@ export default function Region() {
           <Stat label="Share of ISK supply" value={share(tr?.isk, supply)} sub={merTrade ? `MER trade value ${isk(merTrade)}` : 'MER money supply'} />
         </div>
       </Card>
-      {series.length > 1 && !isRef && (
+      {series.length > 1 && !isRef && !isPlex && (
         <Card title="Eden Index history" subtitle="Monthly basket price level relative to Jita (100).">
           <ResponsiveContainer width="100%" height={220}>
             <LineChart data={series} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
@@ -74,7 +75,7 @@ export default function Region() {
           <MoverTable rows={movers.data?.losers} loading={movers.loading} />
         </Card>
       </div>
-      {!isRef && (
+      {!isRef && !isPlex && (
         <div className="grid grid-2">
           <Card title="Import opportunities" subtitle="Buy in Jita, list here. Margin after tax and broker fee.">
             <OppTable data={imports} />

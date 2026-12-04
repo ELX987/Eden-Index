@@ -11,6 +11,17 @@ import (
 // ReferenceRegion is the region used for "vs Jita" comparisons (The Forge).
 const ReferenceRegion = 10000002
 
+// PLEX is traded in CCP's global PLEX market rather than a geographic region.
+// PlexRegion is the synthetic region id ESI uses for that market; PlexTypeID
+// is the PLEX item itself.
+const (
+	PlexRegion = 19000001
+	PlexTypeID = 44992
+)
+
+// IsPlexType reports whether a type belongs to the global PLEX market.
+func IsPlexType(typeID int) bool { return typeID == PlexTypeID }
+
 // Analysis implements the market analysis algorithms on top of Database.
 type Analysis struct {
 	DB *Database
@@ -214,6 +225,10 @@ func (a *Analysis) CompareItem(ctx context.Context, typeID int) (*ItemComparison
 	if err != nil || t == nil {
 		return nil, err
 	}
+	referenceRegion := ReferenceRegion
+	if IsPlexType(typeID) {
+		referenceRegion = PlexRegion
+	}
 	regions, err := a.Regions(ctx)
 	if err != nil {
 		return nil, err
@@ -248,7 +263,7 @@ func (a *Analysis) CompareItem(ctx context.Context, typeID int) (*ItemComparison
 	for i := range snaps {
 		s := &snaps[i]
 		get(s.RegionID).Snapshot = s
-		if s.RegionID == ReferenceRegion {
+		if s.RegionID == referenceRegion {
 			ref = s
 		}
 	}
@@ -267,7 +282,7 @@ func (a *Analysis) CompareItem(ctx context.Context, typeID int) (*ItemComparison
 		r.HistoryDays++
 		isk[h.RegionID] += h.Average * float64(h.Volume)
 	}
-	out := &ItemComparison{Type: t, ReferenceRegion: ReferenceRegion, Month: month, PrevMonth: prev}
+	out := &ItemComparison{Type: t, ReferenceRegion: referenceRegion, Month: month, PrevMonth: prev}
 	hubIDs := make([]int, len(Hubs))
 	for i, h := range Hubs {
 		hubIDs[i] = h.StationID

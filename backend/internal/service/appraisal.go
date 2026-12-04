@@ -259,10 +259,20 @@ func (a *Analysis) AppraiseWithOptions(ctx context.Context, text string, locatio
 		return out, nil
 	}
 	locs := []int{location}
+	hasPlex := false
+	for _, id := range basket.order {
+		if IsPlexType(id) {
+			hasPlex = true
+			break
+		}
+	}
 	for _, h := range Hubs {
 		if h.StationID != location {
 			locs = append(locs, h.StationID)
 		}
+	}
+	if hasPlex && location != PlexRegion {
+		locs = append(locs, PlexRegion)
 	}
 	snaps, err := a.DB.CurrentSnapshotsForTypes(ctx, basket.order, locs)
 	if err != nil {
@@ -289,6 +299,13 @@ func (a *Analysis) AppraiseWithOptions(ctx context.Context, text string, locatio
 			it.SellMin = scalePrice(s.SellMin, factor)
 			it.BuyMax = scalePrice(s.BuyMax, factor)
 			it.SellStock, it.BuyDepth = s.SellVolume, s.BuyVolume
+		} else if s := by[[2]int{id, PlexRegion}]; IsPlexType(id) && s != nil {
+			// PLEX has no regional book; always value it from the global
+			// PLEX market regardless of the selected hub/region.
+			it.SellP5 = scalePrice(s.SellP5, factor)
+			it.SellMin = scalePrice(s.SellMin, factor)
+			it.BuyMax = scalePrice(s.BuyMax, factor)
+			it.SellStock, it.BuyDepth = s.SellVolume, s.BuyVolume
 		}
 		if it.SellP5 != nil {
 			out.Totals.Sell += *it.SellP5 * float64(q)
@@ -300,6 +317,9 @@ func (a *Analysis) AppraiseWithOptions(ctx context.Context, text string, locatio
 		}
 		for _, h := range Hubs {
 			s := by[[2]int{id, h.StationID}]
+			if s == nil && IsPlexType(id) {
+				s = by[[2]int{id, PlexRegion}]
+			}
 			ht := hubTotals[h.StationID]
 			if s == nil || s.SellP5 == nil {
 				ht.Missing++
@@ -411,12 +431,17 @@ func scalePrice(p *float64, factor float64) *float64 {
 // predictionRegions returns the region ids a stored forecast may use for a
 // location. Hub stations accept forecasts stored for the hub's region too.
 func predictionRegions(location int) []int {
+	out := []int{location}
 	if hub, ok := HubByID(location); ok {
 		if hub.RegionID != location {
-			return []int{location, hub.RegionID}
+			out = append(out, hub.RegionID)
 		}
 	}
-	return []int{location}
+	// PLEX forecasts live in the global market region, not the requested hub.
+	if location != PlexRegion {
+		out = append(out, PlexRegion)
+	}
+	return out
 }
 
 // storedPredictions loads stored forecasts for the given types and regions,
@@ -546,7 +571,19 @@ func (a *Analysis) AppraisalHistory(ctx context.Context, text string, location, 
 	if hub, ok := HubByID(location); ok {
 		regionID = hub.RegionID
 	}
-	cur, err := a.DB.CurrentSnapshotsForTypes(ctx, basket.order, []int{location})
+	normal, plex := []int{}, []int{}
+	for _, id := range basket.order {
+		if IsPlexType(id) {
+			plex = append(plex, id)
+		} else {
+			normal = append(normal, id)
+		}
+	}
+	curLocs := []int{location}
+	if len(plex) > 0 && location != PlexRegion {
+		curLocs = append(curLocs, PlexRegion)
+	}
+	cur, err := a.DB.CurrentSnapshotsForTypes(ctx, basket.order, curLocs)
 	if err != nil {
 		return nil, err
 	}
@@ -558,9 +595,24 @@ func (a *Analysis) AppraisalHistory(ctx context.Context, text string, location, 
 		}
 	}
 	fromDay := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
-	series, err := a.DB.HistorySeries(ctx, regionID, basket.order, fromDay)
-	if err != nil {
-		return nil, err
+	series := map[int][]HistoryRow{}
+	if len(normal) > 0 {
+		rows, err := a.DB.HistorySeries(ctx, regionID, normal, fromDay)
+		if err != nil {
+			return nil, err
+		}
+		for id, r := range rows {
+			series[id] = r
+		}
+	}
+	if len(plex) > 0 {
+		rows, err := a.DB.HistorySeries(ctx, PlexRegion, plex, fromDay)
+		if err != nil {
+			return nil, err
+		}
+		for id, r := range rows {
+			series[id] = r
+		}
 	}
 	sell := map[string]float64{}
 	buy := map[string]float64{}

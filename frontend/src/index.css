@@ -162,6 +162,7 @@ tr.ref td { background: var(--accent-soft); }
 .pill.Pochven { border-color: #8a2f4f; color: #f08fb4; }
 .pill.Zarzakh { border-color: #5f4f9f; color: #b9adf5; }
 .pill.Wormhole { border-color: #2f7a6a; color: #8ff0d8; }
+.pill.Global { border-color: #8a6a2f; color: #f0c48f; }
 .pill.ok { border-color: #2f7a52; color: var(--good); }
 .pill.partial, .pill.running { border-color: #7a5a2f; color: var(--accent); }
 .pill.failed, .pill.aborted { border-color: #7a2f2f; color: var(--bad); }

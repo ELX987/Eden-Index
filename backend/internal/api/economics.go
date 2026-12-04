@@ -67,6 +67,10 @@ func (s *Server) computeRegionTrade(ctx context.Context, period string, days, me
 		total.ISK += rt.ISK
 		total.Units += rt.Units
 		total.M3 += rt.M3
+		total.PlexISK += rt.PlexISK
+		total.PlexUnits += rt.PlexUnits
+		total.NonPlexISK += rt.NonPlexISK
+		total.NonPlexUnits += rt.NonPlexUnits
 		types = max(types, rt.Types)
 	}
 	total.Types = types

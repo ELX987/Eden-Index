@@ -89,6 +89,9 @@ func main() {
 	if err := ing.ReclassifyRegions(ctx); err != nil {
 		log.Printf("reclassify regions: %v", err)
 	}
+	if err := ing.EnsurePlexMarket(ctx); err != nil {
+		log.Printf("ensure PLEX market: %v", err)
+	}
 
 	var w *ingestion.Worker
 	if !cfg.DisableIngestion {

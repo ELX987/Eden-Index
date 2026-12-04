@@ -100,3 +100,5 @@ export const api = {
 }
 
 export const FORGE = 10000002
+export const PLEX_REGION = 19000001
+export const PLEX_TYPE_ID = 44992

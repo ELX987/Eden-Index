@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { api, FORGE } from '../api.js'
+import { api, FORGE, PLEX_REGION } from '../api.js'
 import { useApi, usePersistentState, useRegions } from '../hooks.js'
 import { ago, isk, num, SPACE_CLASSES } from '../format.js'
 import { Card, Delta, Seg, SortTable, SpacePill, Stat } from '../components/ui.jsx'
@@ -19,12 +19,15 @@ export default function Regions() {
   const tr = useMemo(() => Object.fromEntries((t?.regions ?? []).map((r) => [r.region_id, r])), [t])
   const supply = t?.money_supply?.total_isk
   const merBy = t?.mer?.by_region ?? {}
+  const nonPlex = t?.total?.non_plex_isk
+  const plex = t?.total?.plex_isk
   const rows = regions
     .filter((r) => (cls === 'all' || r.space_class === cls) && (!withMarket || r.active_orders > 0))
     .map((r) => ({
       ...r,
       index: idx[r.region_id]?.current ?? null,
       isk: tr[r.region_id]?.isk ?? null,
+      non_plex_isk: tr[r.region_id]?.non_plex_isk ?? null,
       m3: tr[r.region_id]?.m3 ?? null,
       units: tr[r.region_id]?.units ?? null,
       traded_types: tr[r.region_id]?.types ?? null,
@@ -39,13 +42,14 @@ export default function Regions() {
       <div className="page-head">
         <div>
           <h1>Regions</h1>
-          <p>Every region of New Eden with a public market: empire space, NPC and sovereign nullsec, Pochven, Zarzakh (Yasna Zakh) and wormhole space where public structures trade.</p>
+          <p>Every region of New Eden with a public market: empire space, NPC and sovereign nullsec, Pochven, Zarzakh (Yasna Zakh), wormhole space where public structures trade, and CCP’s Global PLEX Market.</p>
         </div>
         <PeriodSelect value={period} onChange={setPeriod} />
       </div>
 
       <div className="grid grid-4">
         <Stat label={`ISK traded · all regions (${periodLabel})`} value={isk(t?.total?.isk)} sub={t ? `${t.from} → ${t.to} · ESI market history` : 'loading…'} />
+        <Stat label={`Non-PLEX trade total (${periodLabel})`} value={isk(nonPlex)} sub={plex ? `excludes ${isk(plex)} PLEX trade from the global market` : 'no PLEX trade recorded in this period'} />
         <Stat label={`Volume traded · all regions (${periodLabel})`} value={m3(t?.total?.m3)} sub="units × packaged volume" />
         <Stat label={`Items traded · all regions (${periodLabel})`} value={units(t?.total?.units)} sub={t ? `${num(t.total.types)} distinct items with history` : ''} />
         <Stat label="Share of total ISK supply traded" value={share(t?.total?.isk, supply)}
@@ -60,7 +64,7 @@ export default function Regions() {
         </div>
       )}
       <div className="small muted" style={{ margin: '8px 2px 0' }}>
-        Totals sum ESI daily history (average price × units) for every item Eden Index holds history for: the site basket, the most-ordered items in each region and anything visitors open. Price-spike outlier days are excluded. The Monthly Economic Report (MER) figures from Fenris Creations cover all trade and are monthly only.
+        Totals sum ESI daily history (average price × units) for every item Eden Index holds history for: the site basket, the most-ordered items in each region and anything visitors open. Price-spike outlier days are excluded. PLEX trades in CCP’s global market region ({PLEX_REGION}); the Non-PLEX total removes it so regional trade is comparable. The Monthly Economic Report (MER) figures from Fenris Creations cover all trade and are monthly only.
       </div>
 
       <div className="grid grid-4" style={{ marginTop: 16 }}>
@@ -83,6 +87,7 @@ export default function Regions() {
             { key: 'name', label: 'Region', className: 'name', render: (r) => <Link to={`/regions/${r.region_id}`}>{r.name}</Link> },
             { key: 'space_class', label: 'Space', render: (r) => <SpacePill cls={r.space_class} /> },
             { key: 'isk', label: `ISK traded (${periodLabel})`, num: true, render: (r) => isk(r.isk) },
+            { key: 'non_plex_isk', label: 'Non-PLEX ISK', num: true, render: (r) => isk(r.non_plex_isk), title: 'Trade excluding PLEX, which lives in the global PLEX market region' },
             { key: 'm3', label: 'm³ traded', num: true, render: (r) => m3(r.m3) },
             { key: 'units', label: 'Items traded', num: true, render: (r) => units(r.units) },
             { key: 'supply', label: '% ISK supply', num: true, value: (r) => r.isk, render: (r) => share(r.isk, supply), title: 'ISK traded as a share of the total ISK money supply (MER)' },

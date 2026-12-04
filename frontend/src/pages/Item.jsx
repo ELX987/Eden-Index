@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { api, csvUrl, FORGE } from '../api.js'
+import { api, csvUrl, FORGE, PLEX_REGION, PLEX_TYPE_ID } from '../api.js'
 import { pushRecentItem, useApi, usePersistentState } from '../hooks.js'
 import { isk, iskFull, monthLabel, num, pct, SERIES, SPACE_CLASSES, typeIcon } from '../format.js'
 import { movingAverage, weekdayProfile } from '../stats.js'
@@ -23,6 +23,9 @@ export default function Item() {
   }, [pending, cmp.data, cmp.reload])
 
   const c = cmp.data?.comparison
+  const isPlex = id === PLEX_TYPE_ID
+  const refRegion = c?.reference_region ?? (isPlex ? PLEX_REGION : FORGE)
+  const refName = isPlex ? 'Global PLEX market' : 'Jita'
   const t = info.data?.type ?? c?.type
   useEffect(() => {
     if (t?.name) {
@@ -31,7 +34,7 @@ export default function Item() {
     }
     return () => { document.title = 'Eden Index' }
   }, [id, t?.name])
-  const forge = c?.regions.find((r) => r.region_id === FORGE)
+  const forge = c?.regions.find((r) => r.region_id === refRegion)
   // Only regions with meaningful stock count for cheapest/priciest (≥0.5% of the deepest book).
   const maxStock = Math.max(0, ...(c?.regions ?? []).map((r) => r.snapshot?.sell_volume ?? 0))
   const listed = (c?.regions ?? []).filter((r) => r.snapshot?.sell_p5 && r.snapshot.sell_volume > 0 && r.snapshot.sell_volume >= maxStock * 0.005)
@@ -76,13 +79,13 @@ export default function Item() {
       {cmp.loading && !c ? <Loading /> : c && (
         <>
           <div className="grid grid-4">
-            <Stat label="Jita sell (p5)" value={isk(forge?.snapshot?.sell_p5)} sub={forge?.snapshot ? `best buy ${isk(forge.snapshot.buy_max)}` : 'not listed in The Forge'} />
+            <Stat label={isPlex ? 'Global PLEX sell (p5)' : 'Jita sell (p5)'} value={isk(forge?.snapshot?.sell_p5)} sub={forge?.snapshot ? `best buy ${isk(forge.snapshot.buy_max)}` : (isPlex ? 'not listed on the global PLEX market' : 'not listed in The Forge')} />
             <Stat label="Cheapest region (with real stock)" value={cheapest ? isk(cheapest.snapshot.sell_p5) : '—'} sub={cheapest ? <>{cheapest.region_name} · <Delta value={cheapest.vs_ref_pct} /></> : 'no sell orders'} />
             <Stat label="Most expensive region" value={priciest ? isk(priciest.snapshot.sell_p5) : '—'} sub={priciest ? <>{priciest.region_name} · <Delta value={priciest.vs_ref_pct} /></> : ''} />
             <Stat label="Traded, last 30 days (all regions)" value={traded.units ? `${num(traded.units)} units` : '—'} sub={traded.units ? `${isk(traded.isk)} ISK across ${traded.regions} region${traded.regions === 1 ? '' : 's'}` : pending ? 'history is being fetched' : 'no trade history yet'} />
-            <Stat label={`Jita ${monthLabel(c.prev_month)} → ${monthLabel(c.month)}`} value={<Delta value={forge?.mom_pct} />} sub={forge?.month_avg ? `avg ${isk(forge.month_avg)}` : 'no history yet'} />
+            <Stat label={`${refName} ${monthLabel(c.prev_month)} → ${monthLabel(c.month)}`} value={<Delta value={forge?.mom_pct} />} sub={forge?.month_avg ? `avg ${isk(forge.month_avg)}` : 'no history yet'} />
           </div>
-          <ForecastCard id={id} />
+          <ForecastCard id={id} region={refRegion} refName={refName} />
           <HubTable c={c} />
           <RegionTable c={c} />
           <PriceByRegion c={c} />
@@ -93,10 +96,10 @@ export default function Item() {
   )
 }
 
-function ForecastCard({ id }) {
-  const fc = useApi(() => api.prediction(id, FORGE), [id])
+function ForecastCard({ id, region = FORGE, refName = 'The Forge' }) {
+  const fc = useApi(() => api.prediction(id, region), [id, region])
   const p = fc.data
-  const title = <Link to={`/prediction/${id}/${FORGE}`}>Price forecast</Link>
+  const title = <Link to={`/prediction/${id}/${region}`}>Price forecast</Link>
 
   if (!p && fc.loading) {
     return <Card title={title}><Loading label="Fitting the forecast…" /></Card>
@@ -105,7 +108,7 @@ function ForecastCard({ id }) {
     return (
       <Card title={title}>
         {fc.error?.status === 404
-          ? <div className="small muted">No forecast yet for this item in The Forge.</div>
+          ? <div className="small muted">No forecast yet for this item in {refName}.</div>
           : <ErrorBox error={fc.error} />}
       </Card>
     )
@@ -114,7 +117,7 @@ function ForecastCard({ id }) {
   return (
     <Card
       title={title}
-      subtitle="Thirty-day Holt-trend estimate for The Forge, with the live cross-region spread. Open the forecast for the full chart and intervals."
+      subtitle={`Thirty-day Holt-trend estimate for ${refName}, with the live cross-region spread. Open the forecast for the full chart and intervals.`}
     >
       <div className="grid grid-4">
         <Stat label="Predicted avg · 30d" value={isk(p.predicted_avg)} sub={<Delta value={p.vs_current_pct} goodUp />} />
@@ -195,10 +198,12 @@ function RegionTable({ c }) {
   const [onlyListed, setOnlyListed] = usePersistentState('item.onlyListed', true)
   const rows = c.regions.filter((r) => (cls === 'all' || r.space_class === cls) && (!onlyListed || r.snapshot))
   const present = SPACE_CLASSES.filter((s) => c.regions.some((r) => r.space_class === s))
+  const refRegion = c.reference_region ?? FORGE
+  const refName = refRegion === PLEX_REGION ? 'PLEX market' : 'Jita'
   return (
     <Card
       title="Regional comparison"
-      subtitle="Live order books for every region, compared against Jita, plus monthly and 30-day averages from trade history."
+      subtitle={`Live order books for every region, compared against ${refName}, plus monthly and 30-day averages from trade history.`}
       actions={<>
         <Seg value={cls} onChange={setCls} options={[['all', 'All'], ...present.map((p) => [p, p])]} />
         <label className="row small"><input type="checkbox" checked={onlyListed} onChange={(e) => setOnlyListed(e.target.checked)} /> Only regions with orders</label>
@@ -208,7 +213,7 @@ function RegionTable({ c }) {
         rows={rows}
         rowKey={(r) => r.region_id}
         initialSort="isk_volume_30d"
-        rowClass={(r) => (r.region_id === FORGE ? 'ref' : '')}
+        rowClass={(r) => (r.region_id === refRegion ? 'ref' : '')}
         pageSize={40}
         filterKey="region_name"
         filterPlaceholder="Filter regions…"
@@ -219,7 +224,7 @@ function RegionTable({ c }) {
           { key: 'sell_min', label: 'Sell min', num: true, value: (r) => r.snapshot?.sell_min, render: (r) => <Price value={r.snapshot?.sell_min} /> },
           { key: 'buy_max', label: 'Buy max', num: true, value: (r) => r.snapshot?.buy_max, render: (r) => <Price value={r.snapshot?.buy_max} /> },
           { key: 'sell_volume', label: 'Sell stock', num: true, value: (r) => r.snapshot?.sell_volume, render: (r) => num(r.snapshot?.sell_volume) },
-          { key: 'vs_ref_pct', label: 'vs Jita', num: true, render: (r) => <Delta value={r.vs_ref_pct} /> },
+          { key: 'vs_ref_pct', label: `vs ${refName}`, num: true, render: (r) => <Delta value={r.vs_ref_pct} /> },
           { key: 'month_avg', label: `Avg ${monthLabel(c.month)}`, num: true, render: (r) => isk(r.month_avg) },
           { key: 'mom_pct', label: 'MoM', num: true, render: (r) => <Delta value={r.mom_pct} /> },
           { key: 'avg_30d', label: '30d avg', num: true, render: (r) => isk(r.avg_30d) },
@@ -234,6 +239,7 @@ function RegionTable({ c }) {
 }
 
 function PriceByRegion({ c }) {
+  const refRegion = c.reference_region ?? FORGE
   const data = c.regions
     .filter((r) => r.snapshot?.sell_p5 && r.snapshot.sell_volume > 0)
     .sort((a, b) => a.snapshot.sell_p5 - b.snapshot.sell_p5)
@@ -241,7 +247,7 @@ function PriceByRegion({ c }) {
     .map((r) => ({ name: r.region_name, price: r.snapshot.sell_p5, id: r.region_id, vs: r.vs_ref_pct, stock: r.snapshot.sell_volume }))
   if (data.length < 2) return null
   return (
-    <Card title="Sell price by region" subtitle="Cheapest 30 regions by robust sell price. Jita highlighted.">
+    <Card title="Sell price by region" subtitle={`Cheapest 30 regions by robust sell price. ${refRegion === PLEX_REGION ? 'Global PLEX market' : 'Jita'} highlighted.`}>
       <ResponsiveContainer width="100%" height={280}>
         <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 60 }}>
           <CartesianGrid stroke="var(--border)" vertical={false} />
@@ -251,12 +257,12 @@ function PriceByRegion({ c }) {
             <div className="tt">
               <div className="tt-title">{payload[0].payload.name}</div>
               <div className="tt-row"><span>Sell (p5)</span><b>{iskFull(payload[0].value)}</b></div>
-              <div className="tt-row"><span>vs Jita</span><b><Delta value={payload[0].payload.vs} /></b></div>
+              <div className="tt-row"><span>vs {refRegion === PLEX_REGION ? 'PLEX' : 'Jita'}</span><b><Delta value={payload[0].payload.vs} /></b></div>
               <div className="tt-row"><span>Stock</span><b>{num(payload[0].payload.stock)}</b></div>
             </div>
           ) : null} />
           <Bar dataKey="price" radius={[4, 4, 0, 0]} isAnimationActive={false}>
-            {data.map((d) => <Cell key={d.id} fill={d.id === FORGE ? 'var(--accent)' : 'var(--series-1)'} />)}
+            {data.map((d) => <Cell key={d.id} fill={d.id === refRegion ? 'var(--accent)' : 'var(--series-1)'} />)}
           </Bar>
         </BarChart>
       </ResponsiveContainer>
@@ -270,7 +276,7 @@ function HistoryCharts({ id, c, pending }) {
   // Default regions: Jita plus the most liquid others, plus special space when present.
   const withHistory = c.regions.filter((r) => r.history_days > 0)
   const defaults = useMemo(() => {
-    const ids = [FORGE]
+    const ids = [c.reference_region ?? FORGE]
     for (const r of withHistory) if (ids.length < 5 && !ids.includes(r.region_id)) ids.push(r.region_id)
     for (const r of withHistory) if ((r.space_class === 'Pochven' || r.space_class === 'Zarzakh') && ids.length < 7 && !ids.includes(r.region_id)) ids.push(r.region_id)
     return ids

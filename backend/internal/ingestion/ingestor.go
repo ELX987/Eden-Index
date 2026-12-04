@@ -30,7 +30,7 @@ func NewIngestor(esi *ESIClient, db *service.Database) *Ingestor {
 // hulls, fuel, and common modules/drones.
 var DefaultTrackedTypes = []int{
 	34, 35, 36, 37, 38, 39, 40, 11399, // minerals
-	40520, 40519, // Large Skill Injector, Skill Extractor (PLEX trades on a global market)
+	44992, 40520, 40519, // PLEX (global market), Large Skill Injector, Skill Extractor
 	587, 32880, 16240, 24698, 638, 645, 17478, 22544, 28606, 17715, 12005, // ships
 	17888, 16274, 17887, 17889, 16273, 16272, 16275, // ice products
 	4051, 4246, 4247, 4312, // fuel blocks
@@ -59,6 +59,8 @@ var npcNullRegions = map[string]bool{
 // ClassifyRegion labels a region with its broad space type.
 func ClassifyRegion(id int, name string) string {
 	switch {
+	case id == service.PlexRegion:
+		return "Global"
 	case id == 10000070:
 		return "Pochven"
 	case id == 10001000:
@@ -94,6 +96,9 @@ func (i *Ingestor) ReclassifyRegions(ctx context.Context) error {
 
 // marketRegion reports whether a region id can host a market.
 func marketRegion(id int) bool {
+	if id == service.PlexRegion {
+		return true // global PLEX market
+	}
 	if joveRegions[id] {
 		return false
 	}
@@ -160,7 +165,11 @@ func (i *Ingestor) RunStatic(ctx context.Context, rep JobReporter) error {
 		if len(desc) > 2000 {
 			desc = truncateUTF8(desc, 2000)
 		}
-		if err := i.DB.UpsertRegion(ctx, service.Region{RegionID: id, Name: r.Name, SpaceClass: ClassifyRegion(id, r.Name), Description: desc}); err != nil {
+		name := r.Name
+		if id == service.PlexRegion {
+			name = "Global PLEX Market"
+		}
+		if err := i.DB.UpsertRegion(ctx, service.Region{RegionID: id, Name: name, SpaceClass: ClassifyRegion(id, name), Description: desc}); err != nil {
 			rep.Error(fmt.Sprintf("store region %d", id), err)
 			return
 		}
@@ -542,6 +551,9 @@ func (i *Ingestor) FetchHistory(ctx context.Context, regionID, typeID int) (int,
 // MarketRegionsForType returns regions where a type currently has orders, or
 // every region with an active market when no snapshot exists yet.
 func (i *Ingestor) MarketRegionsForType(ctx context.Context, typeID int) ([]int, error) {
+	if typeID == service.PlexTypeID {
+		return []int{service.PlexRegion}, nil
+	}
 	snaps, err := i.DB.CurrentSnapshotsForType(ctx, typeID)
 	if err != nil {
 		return nil, err
@@ -558,6 +570,9 @@ func (i *Ingestor) MarketRegionsForType(ctx context.Context, typeID int) ([]int,
 		return nil, err
 	}
 	for _, r := range regions {
+		if r.RegionID == service.PlexRegion {
+			continue // PLEX only trades in the global market
+		}
 		if r.ActiveOrders > 0 || r.LastSnapshotDay == "" {
 			ids = append(ids, r.RegionID)
 		}
@@ -565,19 +580,49 @@ func (i *Ingestor) MarketRegionsForType(ctx context.Context, typeID int) ([]int,
 	return ids, nil
 }
 
-// SeedTracked inserts the default tracked types if the table is empty.
-func (i *Ingestor) SeedTracked(ctx context.Context) error {
-	seeded, err := i.DB.GetKV(ctx, "tracked_seeded")
-	if err != nil || seeded != "" {
+// EnsurePlexMarket creates the global PLEX region and keeps PLEX in the
+// tracked set. The global region is not part of normal New Eden geography, so
+// it is seeded explicitly and survives static-data refreshes.
+func (i *Ingestor) EnsurePlexMarket(ctx context.Context) error {
+	if err := i.DB.UpsertRegion(ctx, service.Region{
+		RegionID:    service.PlexRegion,
+		Name:        "Global PLEX Market",
+		SpaceClass:  "Global",
+		Description: "CCP's global PLEX market (ESI region 19000001). PLEX trades here from anywhere in New Eden.",
+	}); err != nil {
 		return err
 	}
-	for _, id := range DefaultTrackedTypes {
-		if err := i.DB.TrackType(ctx, id, "default"); err != nil {
+	t, err := i.DB.GetType(ctx, service.PlexTypeID)
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		g := 1923 // PLEX market group
+		if err := i.DB.UpsertTypeNames(ctx, []service.Type{{TypeID: service.PlexTypeID, Name: "PLEX", MarketGroupID: &g}}); err != nil {
 			return err
 		}
 	}
-	log.Printf("seeded %d default tracked types", len(DefaultTrackedTypes))
-	return i.DB.SetKV(ctx, "tracked_seeded", "1")
+	return i.DB.TrackType(ctx, service.PlexTypeID, "system")
+}
+
+// SeedTracked inserts the default tracked types if the table is empty.
+func (i *Ingestor) SeedTracked(ctx context.Context) error {
+	seeded, err := i.DB.GetKV(ctx, "tracked_seeded")
+	if err != nil {
+		return err
+	}
+	if seeded == "" {
+		for _, id := range DefaultTrackedTypes {
+			if err := i.DB.TrackType(ctx, id, "default"); err != nil {
+				return err
+			}
+		}
+		log.Printf("seeded %d default tracked types", len(DefaultTrackedTypes))
+		if err := i.DB.SetKV(ctx, "tracked_seeded", "1"); err != nil {
+			return err
+		}
+	}
+	return i.EnsurePlexMarket(ctx)
 }
 
 // truncateUTF8 cuts s to at most n bytes without splitting a UTF-8 sequence

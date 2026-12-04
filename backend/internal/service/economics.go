@@ -192,6 +192,12 @@ type RegionTrade struct {
 	Units    int64   `json:"units"` // Σ units traded
 	M3       float64 `json:"m3"`    // Σ units × packaged volume (where known)
 	Types    int     `json:"types"` // distinct items with trades
+	// PLEX is traded on the global market but still appears in regional
+	// history when ESI returns it. These fields make the non-PLEX split exact.
+	PlexISK      float64 `json:"plex_isk"`
+	PlexUnits    int64   `json:"plex_units"`
+	NonPlexISK   float64 `json:"non_plex_isk"`
+	NonPlexUnits int64   `json:"non_plex_units"`
 }
 
 // RegionTradeTotals sums market history from fromDay through toDay per
@@ -199,12 +205,14 @@ type RegionTrade struct {
 // single manipulated trade cannot inflate the ISK totals.
 func (d *Database) RegionTradeTotals(ctx context.Context, fromDay, toDay string) ([]RegionTrade, error) {
 	rows, err := d.query(ctx, `SELECT h.region_id, COALESCE(r.name,''), SUM(h.average*h.volume), SUM(h.volume),
-			SUM(h.volume*COALESCE(NULLIF(t.packaged_volume, 0), t.volume, 0)), COUNT(DISTINCT h.type_id)
+			SUM(h.volume*COALESCE(NULLIF(t.packaged_volume, 0), t.volume, 0)), COUNT(DISTINCT h.type_id),
+			SUM(CASE WHEN h.type_id = ? THEN h.average*h.volume ELSE 0 END),
+			SUM(CASE WHEN h.type_id = ? THEN h.volume ELSE 0 END)
 		FROM market_history h
 		JOIN regions r ON r.region_id = h.region_id
 		LEFT JOIN types t ON t.type_id = h.type_id
 		WHERE h.day >= ? AND h.day <= ? AND h.outlier = 0
-		GROUP BY h.region_id, r.name`, fromDay, toDay)
+		GROUP BY h.region_id, r.name`, PlexTypeID, PlexTypeID, fromDay, toDay)
 	if err != nil {
 		return nil, err
 	}
@@ -212,11 +220,15 @@ func (d *Database) RegionTradeTotals(ctx context.Context, fromDay, toDay string)
 	var out []RegionTrade
 	for rows.Next() {
 		var t RegionTrade
-		var units sql.NullFloat64
-		if err := rows.Scan(&t.RegionID, &t.Name, &t.ISK, &units, &t.M3, &t.Types); err != nil {
+		var units, plexUnits sql.NullFloat64
+		if err := rows.Scan(&t.RegionID, &t.Name, &t.ISK, &units, &t.M3, &t.Types,
+			&t.PlexISK, &plexUnits); err != nil {
 			return nil, err
 		}
 		t.Units = int64(units.Float64)
+		t.PlexUnits = int64(plexUnits.Float64)
+		t.NonPlexISK = t.ISK - t.PlexISK
+		t.NonPlexUnits = t.Units - t.PlexUnits
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ISK > out[j].ISK })

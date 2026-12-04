@@ -88,7 +88,7 @@ export const SERIES = Array.from({ length: 8 }, (_, i) => `var(--series-${i + 1}
 
 export const typeIcon = (id, size = 32) => `https://images.evetech.net/types/${id}/icon?size=${size >= 64 ? 64 : 32}`
 
-export const SPACE_CLASSES = ['Empire', 'NPC Null', 'Sov Null', 'Pochven', 'Zarzakh', 'Wormhole']
+export const SPACE_CLASSES = ['Empire', 'NPC Null', 'Sov Null', 'Pochven', 'Zarzakh', 'Wormhole', 'Global']
 
 // Diverging colour for an index value: cheaper than Jita -> blue, pricier -> red.
 export function divergeColor(v, span = 30) {
