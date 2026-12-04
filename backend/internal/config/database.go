@@ -50,7 +50,7 @@ type Config struct {
 
 	// CCP Monthly Economic Report (Economics pages)
 	DisableMER  bool   // EDEN_NO_MER=1 disables the MER importer
-	MERBaseURL  string // EDEN_MER_BASE (default https://web.ccpgamescdn.com/aws/community)
+	MERBaseURL  string // EDEN_MER_BASE (default https://data.everef.net/ccp/mer)
 	MERBackfill int    // EDEN_MER_BACKFILL, months of regional MER data to import on first run (default 12)
 	MERDir      string // EDEN_MER_DIR, folder of extracted reports, one YYYYMM subfolder each (default ../MER)
 
@@ -103,7 +103,7 @@ func Load() *Config {
 		HistorySweep:     envIntOrZero("EDEN_HISTORY_SWEEP", 150),
 
 		DisableMER:  envBool("EDEN_NO_MER"),
-		MERBaseURL:  strings.TrimRight(env("EDEN_MER_BASE", "https://web.ccpgamescdn.com/aws/community"), "/"),
+		MERBaseURL:  strings.TrimRight(env("EDEN_MER_BASE", "https://data.everef.net/ccp/mer"), "/"),
 		MERBackfill: envIntOrZero("EDEN_MER_BACKFILL", 12),
 		MERDir:      env("EDEN_MER_DIR", "../MER"),
 

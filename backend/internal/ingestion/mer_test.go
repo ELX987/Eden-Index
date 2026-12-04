@@ -97,6 +97,67 @@ func TestMERImport(t *testing.T) {
 	}
 }
 
+func TestMEREverefIndex(t *testing.T) {
+	ctx := context.Background()
+	db, err := service.NewDatabase("sqlite", filepath.Join(t.TempDir(), "mer-index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+	key := month.Format("200601")
+	year := month.Format("2006")
+	day := month.Format("2006-01") + "-02"
+	body := merZip(t, map[string]string{
+		"money_supply.csv":                   "history_date,character_isk,corporation_isk,total_isk,isk_velocity,isk_velocity_wo_accessories\n" + day + ",2,1,3,0.2,0.1\n",
+		"key_economic_figures_by_region.csv": "region_name,destroyed_value,mined_value,produced_value,trade_value,loyalty_points,npc_bounties\nThe Forge,1,2,3,100,0,0\n",
+	})
+	var srv *httptest.Server
+	indexHits, zipHits := 0, 0
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ccp/mer/" + year + "/index.json":
+			indexHits++
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"files":[{"name":"EVEOnline_MER_%s.zip","url":"%s/ccp/mer/%s/EVEOnline_MER_%s.zip","size":%d}]}`,
+				key, srv.URL, year, key, len(body))
+		case "/ccp/mer/" + year + "/EVEOnline_MER_" + key + ".zip":
+			zipHits++
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := NewMERImporter(db, "", srv.URL+"/ccp/mer", "test", 1)
+	if err := m.Run(ctx, &nopReporter{}); err != nil {
+		t.Fatal(err)
+	}
+	if indexHits == 0 {
+		t.Fatal("year index was not requested")
+	}
+	if zipHits != 1 {
+		t.Fatalf("zip requests = %d", zipHits)
+	}
+	if _, v, _ := db.LatestMERValue(ctx, "money_supply", "total_isk"); v != 3 {
+		t.Fatalf("money supply from EVE Ref index: %v", v)
+	}
+}
+
+func TestMERDefaultURLLayouts(t *testing.T) {
+	month := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	everef := NewMERImporter(nil, "", "https://data.everef.net/ccp/mer", "", 1)
+	if got, want := everef.defaultURL(month), "https://data.everef.net/ccp/mer/2026/EVEOnline_MER_202611.zip"; got != want {
+		t.Fatalf("EVE Ref URL = %q, want %q", got, want)
+	}
+	legacy := NewMERImporter(nil, "", "https://cdn.example/mer", "", 1)
+	if got, want := legacy.defaultURL(month), "https://cdn.example/mer/EVEOnline_MER_202611.zip"; got != want {
+		t.Fatalf("legacy URL = %q, want %q", got, want)
+	}
+}
+
 func TestMERLocalFolder(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()

@@ -24,6 +24,7 @@ services:
       EDEN_ALERT_WEBHOOK: ${EDEN_ALERT_WEBHOOK:-}
       EDEN_HISTORY_SWEEP: ${EDEN_HISTORY_SWEEP:-150}
       EDEN_MER_BACKFILL: ${EDEN_MER_BACKFILL:-12}
+      EDEN_MER_BASE: ${EDEN_MER_BASE:-https://data.everef.net/ccp/mer}
       EDEN_MER_DIR: /mer
       EDEN_DB_DRIVER: ${EDEN_DB_DRIVER:-sqlite}
       EDEN_DB_DSN: ${EDEN_DB_DSN:-/data/eden-index.db}

@@ -129,7 +129,7 @@ All settings are environment variables:
 | `EDEN_NO_MER` | | `1` = disable the Monthly Economic Report importer |
 | `EDEN_MER_BACKFILL` | `12` | Months of regional MER data to import on first run (~70 MB download each) |
 | `EDEN_MER_DIR` | `../MER` | Folder of extracted reports, one `YYYYMM/` subfolder each (see [MER/README.md](MER/README.md)); imported before anything is downloaded |
-| `EDEN_MER_BASE` | FC CDN | Where `EVEOnline_MER_YYYYMM.zip` files are fetched from |
+| `EDEN_MER_BASE` | EVE Ref MER mirror | Where `EVEOnline_MER_YYYYMM.zip` files are fetched from (default `https://data.everef.net/ccp/mer`) |
 | `EDEN_CONTRACT_REGIONS` | the five hub regions | Comma-separated region ids to scan for public contracts, or `all` |
 | `EDEN_CONTRACT_INTERVAL` | `30m` | Contract scan interval (ESI caches public contracts for 30 minutes) |
 | `EDEN_CONTRACT_ITEM_BUDGET` | `4000` | Max contract item lists fetched per scan; the first scans of a busy region take a few rounds |

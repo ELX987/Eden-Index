@@ -17,10 +17,11 @@ MER/
 
 The `mer` job imports every month folder that is new or has changed on disk
 (it fingerprints file sizes and modification times). The newest month also
-refreshes the multi-year history files. Months that are not here are
-downloaded from `https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_YYYYMM.zip`
-when they are published. Set `EDEN_MER_DIR` to use another folder. In Docker
-this folder is mounted read-only at `/mer`.
+refreshes the multi-year history files. Months that are not here are pulled from
+the [EVE Ref MER mirror](https://data.everef.net/ccp/mer/) using its per-year
+`index.json` (the archive is under `YYYY/EVEOnline_MER_YYYYMM.zip`). The older
+CCP CDN layout is still supported with `EDEN_MER_BASE`. Set `EDEN_MER_DIR` to
+use another local folder. In Docker this folder is mounted read-only at `/mer`.
 
 Imported datasets: money supply and velocity, mining/production/destruction by
 security band, mining volume by band and region, moon materials by class and

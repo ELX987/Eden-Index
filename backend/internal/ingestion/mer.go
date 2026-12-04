@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"eden-index/internal/service"
@@ -27,9 +29,12 @@ const merMaxBytes = 400 << 20
 
 // MERImporter imports the Monthly Economic Report. Reports extracted into
 // local month folders (Dir/YYYYMM/, laid out like the zip: data/*.csv) are
-// imported first. Months not on disk are downloaded from the publisher's CDN
-// (https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_YYYYMM.zip), where
-// each report appears a couple of weeks into the following month.
+// imported first. Months not on disk are pulled from EVE Ref's mirror
+// (https://data.everef.net/ccp/mer/), which publishes a JSON index per year;
+// the older CCP CDN layout is still supported as a fallback.
+//
+// The index also tells us which months exist, so a run does not need to probe
+// months that have not been published yet.
 type MERImporter struct {
 	DB       *service.Database
 	BaseURL  string
@@ -37,14 +42,162 @@ type MERImporter struct {
 	Backfill int    // months of regional data to import on the first run
 	Dir      string // local folder of extracted reports ("" = downloads only)
 	HTTP     *http.Client
+
+	indexMu    sync.Mutex
+	indexCache map[int]merIndexCacheEntry
 }
+
+// merIndexCacheEntry keeps a year index briefly: new reports appear during the
+// month, so an empty index from an earlier run must not be cached forever.
+type merIndexCacheEntry struct {
+	index merYearIndex
+	at    time.Time
+}
+
+const merIndexTTL = time.Hour
 
 func NewMERImporter(db *service.Database, dir, base, ua string, backfill int) *MERImporter {
-	return &MERImporter{DB: db, Dir: dir, BaseURL: base, UA: ua, Backfill: backfill, HTTP: &http.Client{Timeout: 10 * time.Minute}}
+	return &MERImporter{
+		DB: db, Dir: dir, BaseURL: strings.TrimRight(base, "/"), UA: ua, Backfill: backfill,
+		HTTP:       &http.Client{Timeout: 10 * time.Minute},
+		indexCache: map[int]merIndexCacheEntry{},
+	}
 }
 
-func (m *MERImporter) url(month time.Time) string {
-	return fmt.Sprintf("%s/EVEOnline_MER_%s.zip", m.BaseURL, month.Format("200601"))
+// merIndexFile is one entry in an EVE Ref year index.
+type merIndexFile struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	Size int64  `json:"size"`
+}
+
+// merYearIndex is the subset of /ccp/mer/<year>/index.json we use.
+type merYearIndex struct {
+	Files []merIndexFile `json:"files"`
+}
+
+// merSource is a report discovered via an index or the legacy URL layout.
+type merSource struct {
+	URL  string
+	Size int64
+}
+
+// defaultURL is the legacy location for a report. EVE Ref (and mirrors that
+// copy its /ccp/mer layout) puts zips under a year folder; the old CCP CDN
+// puts them directly under the base.
+func (m *MERImporter) defaultURL(month time.Time) string {
+	name := fmt.Sprintf("EVEOnline_MER_%s.zip", month.Format("200601"))
+	base := strings.TrimRight(m.BaseURL, "/")
+	lower := strings.ToLower(base)
+	if strings.Contains(lower, "data.everef.net") || strings.Contains(lower, "/ccp/mer") {
+		return fmt.Sprintf("%s/%s/%s", base, month.Format("2006"), name)
+	}
+	return fmt.Sprintf("%s/%s", base, name)
+}
+
+// yearIndex loads and caches one year's EVE Ref index. A 404/403 or a
+// non-JSON response means the base is not an index mirror, so the caller falls
+// back to the legacy layout.
+func (m *MERImporter) yearIndex(ctx context.Context, year int) (merYearIndex, error) {
+	m.indexMu.Lock()
+	cached, ok := m.indexCache[year]
+	m.indexMu.Unlock()
+	if ok && time.Since(cached.at) < merIndexTTL {
+		return cached.index, nil
+	}
+	url := fmt.Sprintf("%s/%d/index.json", strings.TrimRight(m.BaseURL, "/"), year)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return merYearIndex{}, err
+	}
+	req.Header.Set("User-Agent", m.UA)
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.HTTP.Do(req)
+	if err != nil {
+		return merYearIndex{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
+		m.indexMu.Lock()
+		m.indexCache[year] = merIndexCacheEntry{index: merYearIndex{}, at: time.Now()}
+		m.indexMu.Unlock()
+		return merYearIndex{}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return merYearIndex{}, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	var idx merYearIndex
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&idx); err != nil {
+		// A directory-listing HTML page or an older mirror is not an error;
+		// the caller can still try the direct URL.
+		m.indexMu.Lock()
+		m.indexCache[year] = merIndexCacheEntry{index: merYearIndex{}, at: time.Now()}
+		m.indexMu.Unlock()
+		return merYearIndex{}, nil
+	}
+	m.indexMu.Lock()
+	m.indexCache[year] = merIndexCacheEntry{index: idx, at: time.Now()}
+	m.indexMu.Unlock()
+	return idx, nil
+}
+
+// source finds a report in the year index, falling back to a direct URL probe
+// for the old CDN. The returned bool is false when the month is not published.
+func (m *MERImporter) source(ctx context.Context, month time.Time) (*merSource, bool, error) {
+	name := fmt.Sprintf("EVEOnline_MER_%s.zip", month.Format("200601"))
+	if m.BaseURL == "" {
+		return nil, false, nil
+	}
+	idx, idxErr := m.yearIndex(ctx, month.Year())
+	if idxErr == nil {
+		for _, f := range idx.Files {
+			if f.Name == name {
+				u := strings.TrimSpace(f.URL)
+				if u == "" {
+					u = m.defaultURL(month)
+				} else if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+					u = strings.TrimRight(m.BaseURL, "/") + "/" + strings.TrimLeft(u, "/")
+				}
+				return &merSource{URL: u, Size: f.Size}, true, nil
+			}
+		}
+		if len(idx.Files) > 0 {
+			return nil, false, nil
+		}
+	}
+	u := m.defaultURL(month)
+	ok, headErr := m.head(ctx, u)
+	if ok {
+		return &merSource{URL: u}, true, nil
+	}
+	if idxErr != nil {
+		return nil, false, idxErr
+	}
+	if headErr != nil {
+		return nil, false, headErr
+	}
+	return nil, false, nil
+}
+
+func (m *MERImporter) head(ctx context.Context, url string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("User-Agent", m.UA)
+	resp, err := m.HTTP.Do(req)
+	if err != nil {
+		return false, err
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return true, nil
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden:
+		// S3-backed CDNs answer 403 for keys that don't exist.
+		return false, nil
+	}
+	return false, fmt.Errorf("HEAD %s: %s", url, resp.Status)
 }
 
 // Run imports the newest report (all datasets) and then backfills the
@@ -113,29 +266,26 @@ func (m *MERImporter) Run(ctx context.Context, rep JobReporter) error {
 }
 
 func (m *MERImporter) exists(ctx context.Context, month time.Time) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, m.url(month), nil)
+	src, ok, err := m.source(ctx, month)
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("User-Agent", m.UA)
-	resp, err := m.HTTP.Do(req)
-	if err != nil {
-		return false, err
-	}
-	resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		return true, nil
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden:
-		// S3-backed CDNs answer 403 for keys that don't exist.
-		return false, nil
-	}
-	return false, fmt.Errorf("HEAD %s: %s", m.url(month), resp.Status)
+	return ok && src != nil, nil
 }
 
 // download fetches a report into a temporary file.
 func (m *MERImporter) download(ctx context.Context, month time.Time) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.url(month), nil)
+	src, ok, err := m.source(ctx, month)
+	if err != nil {
+		return "", err
+	}
+	if !ok || src == nil {
+		return "", fmt.Errorf("MER %s is not published", month.Format("2006-01"))
+	}
+	if src.Size > merMaxBytes {
+		return "", fmt.Errorf("report %s is %d MB, over the %d MB limit", src.URL, src.Size>>20, merMaxBytes>>20)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -146,7 +296,10 @@ func (m *MERImporter) download(ctx context.Context, month time.Time) (string, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GET %s: %s", m.url(month), resp.Status)
+		return "", fmt.Errorf("GET %s: %s", src.URL, resp.Status)
+	}
+	if resp.ContentLength > merMaxBytes {
+		return "", fmt.Errorf("report %s is %d MB, over the %d MB limit", src.URL, resp.ContentLength>>20, merMaxBytes>>20)
 	}
 	f, err := os.CreateTemp("", "eden-mer-*.zip")
 	if err != nil {
