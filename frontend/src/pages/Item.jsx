@@ -82,6 +82,7 @@ export default function Item() {
             <Stat label="Traded, last 30 days (all regions)" value={traded.units ? `${num(traded.units)} units` : '—'} sub={traded.units ? `${isk(traded.isk)} ISK across ${traded.regions} region${traded.regions === 1 ? '' : 's'}` : pending ? 'history is being fetched' : 'no trade history yet'} />
             <Stat label={`Jita ${monthLabel(c.prev_month)} → ${monthLabel(c.month)}`} value={<Delta value={forge?.mom_pct} />} sub={forge?.month_avg ? `avg ${isk(forge.month_avg)}` : 'no history yet'} />
           </div>
+          <ForecastCard id={id} />
           <HubTable c={c} />
           <RegionTable c={c} />
           <PriceByRegion c={c} />
@@ -89,6 +90,43 @@ export default function Item() {
         </>
       )}
     </>
+  )
+}
+
+function ForecastCard({ id }) {
+  const fc = useApi(() => api.prediction(id, FORGE), [id])
+  const p = fc.data
+  const title = <Link to={`/prediction/${id}/${FORGE}`}>Price forecast</Link>
+
+  if (!p && fc.loading) {
+    return <Card title={title}><Loading label="Fitting the forecast…" /></Card>
+  }
+  if (!p) {
+    return (
+      <Card title={title}>
+        {fc.error?.status === 404
+          ? <div className="small muted">No forecast yet for this item in The Forge.</div>
+          : <ErrorBox error={fc.error} />}
+      </Card>
+    )
+  }
+
+  return (
+    <Card
+      title={title}
+      subtitle="Thirty-day Holt-trend estimate for The Forge, with the live cross-region spread. Open the forecast for the full chart and intervals."
+    >
+      <div className="grid grid-4">
+        <Stat label="Predicted avg · 30d" value={isk(p.predicted_avg)} sub={<Delta value={p.vs_current_pct} goodUp />} />
+        <Stat label="Predicted sell p5" value={isk(p.predicted_sell_p5)} />
+        <Stat label="80% range" value={`${isk(p.low_80)} – ${isk(p.high_80)}`} />
+        <Stat label="Confidence" value={`${Math.round(p.confidence)}%`} />
+        <Stat label="Predicted volume / day" value={num(p.predicted_volume)} sub="units/day, not capped" />
+        <Stat label="Best buy" value={isk(p.best_buy_price)} sub={p.best_buy_region_name || (p.best_buy_region_id ? `Region #${p.best_buy_region_id}` : 'no live regional data')} />
+        <Stat label="Best sell" value={isk(p.best_sell_price)} sub={p.best_sell_region_name || (p.best_sell_region_id ? `Region #${p.best_sell_region_id}` : 'no live regional data')} />
+        <Stat label="Cross-region gap" value={<Delta value={p.cross_region_gap_pct} goodUp />} sub={<><Delta value={p.predicted_gap_pct} goodUp /> predicted</>} />
+      </div>
+    </Card>
   )
 }
 

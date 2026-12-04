@@ -27,6 +27,7 @@ const (
 	JobSweep       = "sweep"
 	JobCrossmarket = "crossmarket"
 	JobPrediction  = "prediction"
+	JobZkill       = "zkill"
 )
 
 // JobInfo describes a scheduled job for the status API.
@@ -62,6 +63,8 @@ type Worker struct {
 
 	snapshotRetain int
 	alertWebhook   string
+	zkill          *ZkillClient
+	zkillLimit     int
 	jobs           map[string]*job
 	order          []string
 	staticReady    chan struct{}
@@ -82,6 +85,9 @@ type Options struct {
 
 	HistorySweep int          // top N items per region for market-wide trade totals (0 = off)
 	MER          *MERImporter // nil disables the Monthly Economic Report importer
+
+	Zkill      *ZkillClient // nil disables external Zkillboard enrichment
+	ZkillLimit int          // systems refreshed per Zkillboard run (0 = off)
 }
 
 func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
@@ -90,6 +96,8 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 		DB:             db,
 		snapshotRetain: opt.SnapshotRetain,
 		alertWebhook:   opt.AlertWebhook,
+		zkill:          opt.Zkill,
+		zkillLimit:     opt.ZkillLimit,
 		jobs:           map[string]*job{},
 		staticReady:    make(chan struct{}),
 	}
@@ -136,6 +144,9 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 	w.add(JobCrossmarket, 6*time.Hour, w.runCrossMarketJob)
 	w.add(JobPrediction, 6*time.Hour, w.runPredictionJob)
 	w.add(JobVulnerability, 24*time.Hour, w.runVulnerabilityJob)
+	if opt.Zkill != nil && opt.ZkillLimit > 0 {
+		w.add(JobZkill, 24*time.Hour, w.runZkillJob)
+	}
 	return w
 }
 

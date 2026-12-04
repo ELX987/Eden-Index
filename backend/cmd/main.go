@@ -23,7 +23,7 @@ import (
 
 func main() {
 	printSchema := flag.String("print-schema", "", "print the SQL schema for a dialect (sqlite|postgres) and exit")
-	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability) and exit")
+	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill) and exit")
 	flag.Parse()
 
 	if *printSchema != "" {
@@ -55,6 +55,10 @@ func main() {
 	if !cfg.DisableMER {
 		mer = ingestion.NewMERImporter(db, cfg.MERDir, cfg.MERBaseURL, cfg.UserAgent, cfg.MERBackfill)
 	}
+	var zkill *ingestion.ZkillClient
+	if !cfg.DisableZkill {
+		zkill = ingestion.NewZkillClient(cfg.ZkillBaseURL, cfg.UserAgent, cfg.ZkillRate)
+	}
 	worker := ingestion.NewWorker(ing, db, ingestion.Options{
 		StaticInterval:   cfg.StaticInterval,
 		SnapshotInterval: cfg.SnapshotInterval,
@@ -71,6 +75,8 @@ func main() {
 		},
 		HistorySweep: cfg.HistorySweep,
 		MER:          mer,
+		Zkill:        zkill,
+		ZkillLimit:   cfg.ZkillLimit,
 	})
 
 	if *runOnce != "" {

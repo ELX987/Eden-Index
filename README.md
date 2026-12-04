@@ -16,14 +16,14 @@ regions and month over month.
 | **Market Browser** | Drill down Category → Subcategory → Item over the full EVE market tree. For any region and month: price vs Jita, month-over-month change, median stats per subcategory, 12-month category price-level and vs-Jita trend charts, CSV export. |
 | **Item page** | Click-to-copy prices for pasting into the EVE client, a 7-day moving-average overlay, a day-of-week seasonality chart (price and volume by weekday vs the rest of the week), station-level prices and spreads at the five trade hubs, plus order-book stats in every region (robust p5 sell, best buy, stock, vs Jita), monthly and 30-day averages, 30-day trend and volatility (std-dev of daily returns), sell-price-by-region chart, multi-region daily/monthly price history, volume chart and monthly table. History is fetched on demand when you open an item. |
 | **Regional Compare** | Several items side by side across chosen regions (for example, *is it cheaper in sov null than in Jita?*): price matrix, relative-price chart, monthly trend. |
-| **Divergence Heatmap** | Items × regions matrix of % difference from Jita for any market group. |
+| **Divergence Heatmap** | Items × regions matrix of % difference from Jita for any market group. A hierarchical category tree with search and subcategory chips, a region picker (show/hide any region, with saved selections), and a percentage colour-intensity slider. |
 | **Cross-Market Gaps** | Compares the sell book of a region against each trade hub and ranks profitable buy-hub/sell-region routes by gap, liquidity, order depth and confidence. Includes one-item detail and a live snapshot. |
-| **System Threat** | 0-100 vulnerability scores for solar systems, built from the last 30 days of MER battles, contract activity and regional production/destruction/bounty figures. A constellation map plus component breakdown (military, economic, political, security risk). |
-| **Price Forecast** | Damped Holt-trend forecasts of the 30-day average for items with enough trade history, with 80% and 95% model intervals, predicted sell/buy prices and a confidence score. |
+| **System Threat** | 0-100 vulnerability scores for solar systems, built from the last 30 days of MER battles, contract activity and regional production/destruction/bounty figures, plus public Zkillboard system totals and ship-group composition (kills, ISK destroyed, capital/supercapital/black-ops and mining/ratting hull activity, estimated for the last 30 days). A constellation map plus component and Zkill breakdowns. |
+| **Price Forecast** | Damped Holt-trend forecasts of the 30-day average for items with enough trade history, with 80% and 95% model intervals, predicted sell/buy prices, a confidence score, uncapped units/day volume, and live cross-region price gaps. The item page carries a compact forecast card. |
 | **Trade Routes** | Arbitrage finder between two regions **or two hub stations** (e.g. Jita 4-4 → Amarr VIII), either selling instantly into buy orders or listing. Accounts for tax and broker fees, caps listing volume by known demand, and shows ISK/m³. Hub-to-hub routes show safest/shortest jump counts and profit per jump. |
 | **Regions** | Every region with live order counts and its Eden Index, plus ISK, m³ and units traded (all regions and per region) and the share of the total ISK money supply traded, over a weekly, monthly, quarterly or yearly window, next to the official MER trade value. Each region page shows the same totals, movers, and import/export opportunities against Jita. |
 | **Economics** | The Monthly Economic Report (MER) from Fenris Creations (FC, formerly CCP), imported automatically: money supply and velocity; mining of asteroid ore, ice, moon materials and gas by security band and region; production and destruction values; kills, ISK lost and the most destroyed hulls (aggregated from the MER kill dump); ISK sinks and faucets; commodity faucets; CCP's price indices; and per-region key figures. |
-| **Appraisal** | Paste an inventory or contract window, an EFT fitting, a multibuy list or `qty name` lines. It values everything at any hub or region, shows totals at all five hubs (where to sell), the best hub to dump each item into buy orders, and the total m³. |
+| **Appraisal** | Paste an inventory or contract window, an EFT fitting, a multibuy list or `qty name` lines. It values everything at any hub or region, shows totals at all five hubs (where to sell), the best hub to dump each item into buy orders, and the total m³. A price-percentage control scales every regional price; a historical chart values the same basket over 30/90/365 days; stored forecasts add predicted totals and per-item upside; and refining/compression calculators show ore and ice outputs (at a chosen yield) and the cheapest compressed ore/ice/gas source for input minerals and byproducts (1:1 quantity, with real volume savings). |
 | **Price Alerts** | Alerts on sell (p5), sell min or best buy for any item in a region or hub station, such as "Large Skill Injector drops below 700M in Jita 4-4". They are **stored in the visitor's browser** and checked against the public order books while a tab is open (optional desktop notifications). They fire once per crossing. |
 | **Watchlist** | A personal watchlist **stored in the visitor's browser**, with CSV import/export. It can replace the site basket for the dashboard's Jita basket and Eden Index evaluation. The site-wide basket (items whose full history is refreshed every cycle) is managed by the admin. |
 | **Data Sources** | Public data-freshness view: job status, last success and next run. |
@@ -96,7 +96,7 @@ docker compose --profile postgres up -d --build  # also starts PostgreSQL (see c
 ### CLI helpers
 
 ```bash
-go run ./cmd -run static            # run one ingestion job and exit (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability)
+go run ./cmd -run static            # run one ingestion job and exit (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill)
 go run ./cmd -print-schema postgres # print the SQL schema (also in database/schema.sql)
 ```
 
@@ -135,6 +135,10 @@ All settings are environment variables:
 | `EDEN_CONTRACT_ITEM_BUDGET` | `4000` | Max contract item lists fetched per scan; the first scans of a busy region take a few rounds |
 | `EDEN_CONTRACT_ALERT_PROFIT` | `0` (off) | Post new contracts with at least this net profit (ISK, risk < 40) to `EDEN_ALERT_WEBHOOK` |
 | `EDEN_NO_CONTRACTS` | | `1` = disable the contract scanner |
+| `EDEN_NO_ZKILL` | | `1` = disable public Zkillboard enrichment on the System Threat page |
+| `EDEN_ZKILL_BASE` | `https://zkillboard.com/api` | Zkillboard API base URL |
+| `EDEN_ZKILL_RPS` | `1` | Max Zkillboard requests per second (please keep this polite) |
+| `EDEN_ZKILL_LIMIT` | `300` | Highest-scoring systems refreshed from Zkillboard per daily run (max 1000) |
 | `EDEN_NO_INGEST` | | `1` = API only, no background jobs |
 
 ## REST API
@@ -157,10 +161,10 @@ All endpoints are `GET` and return JSON unless noted. Add `format=csv` to `group
 | `/api/v1/heatmap?group=&regions=&max=` | Divergence-from-Jita matrix |
 | `/api/v1/arbitrage?from=&to=&mode=instant\|list&tax=&broker=&min_margin=` | Trade opportunities |
 | `/api/v1/crossmarket/gap?typeId=&regionId=&hubId=` · `/api/v1/crossmarket/gaps?regionId=&hubId=&minGap=&limit=` | Region-vs-hub sell-book gaps with fees, liquidity/order confidence; live single lookup, stored ranked list |
-| `/api/v1/system/vulnerability/{id}` · `/api/v1/system/vulnerability?regionId=&minScore=&tier=&limit=` | Live/30-day vulnerability score for one system, or the stored leaderboard with military/economic/political/security-risk components |
-| `/api/v1/prediction/{typeId}/{regionId}` · `/api/v1/predictions?regionId=&minConfidence=&limit=` | 30-day damped-Holt forecast with 80/95% intervals; stored top predictions |
+| `/api/v1/system/vulnerability/{id}` · `/api/v1/system/vulnerability?regionId=&minScore=&tier=&limit=` | Live/30-day vulnerability score for one system with MER and Zkill breakdowns, or the stored leaderboard |
+| `/api/v1/prediction/{typeId}/{regionId}` · `/api/v1/predictions?regionId=&minConfidence=&limit=` | 30-day damped-Holt forecast with 80/95% intervals and cross-region gaps; stored top predictions |
 | `/api/v1/index?months=` | Eden Index per region (+ monthly series) |
-| `POST /api/v1/appraisal {text, location}` | Value a pasted item list at a hub station or region, plus totals at every hub |
+| `POST /api/v1/appraisal {text, location, price_percent, refine_yield}` · `POST /api/v1/appraisal/history {text, location, days, price_percent}` | Value a pasted item list at a hub station or region (with refining/compression and stored forecasts), plus totals at every hub · daily value history for the same basket |
 | `/api/v1/regions/trade?period=week\|month\|quarter\|year` | ISK, units and m³ traded per region and in total, money supply and MER trade value |
 | `/api/v1/economics/summary` · `/api/v1/economics/series?dataset=&from=&to=&bucket=day\|month&agg=sum\|avg\|last&metrics=&keys=` | Monthly Economic Report datasets (`money_supply`, `mpd`, `mining_band`, `mining_region`, `moon_class`, `moon_region`, `sinks_faucets`, `commodity_faucets`, `indices`, `region_figures`, `kills_daily`, `kills_region`, `kills_ship`) |
 | `POST /api/v1/types/resolve {text}` | Resolve a CSV / list of item ids or names to market types (used by watchlist import) |
@@ -237,6 +241,6 @@ Visitors have no accounts. Watchlists, price alerts, appraisal text, dashboard l
 
 ## License & credits
 
-Eden Index is free, open source software under the [MIT License](LICENSE). Developed by [Larrett G Yassavi](https://evewho.com/character/2112358875) using Claude by Anthropic.
+Eden Index is free, open source software under the [MIT License](LICENSE). Vibecoded by [Larrett G Yassavi](https://evewho.com/character/2112358875) using various AI software and tools.
 
 EVE Online and all related names, logos and materials are trademarks and intellectual property of Fenris Creations (FC) and of CCP hf. (CCP Games, originally Crowd Control Productions), as the company was known before it became Fenris Creations. Eden Index is not affiliated with or endorsed by Fenris Creations or CCP.

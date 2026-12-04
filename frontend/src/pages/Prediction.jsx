@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api.js'
 import { useApi, useRegions, useTypeNames } from '../hooks.js'
-import { isk, num } from '../format.js'
+import { isk, num, pct } from '../format.js'
 import TypeSearch from '../components/TypeSearch.jsx'
 import { Card, ChartTooltip, Delta, Empty, ErrorBox, Loading, RegionSelect, Seg, SortTable } from '../components/ui.jsx'
 import { confidenceBand } from '../features.js'
@@ -73,6 +73,55 @@ function PredictionDetail({ p, name }) {
       <div className="small muted" style={{ marginTop: 12 }}>
         The forecast is a separate 30-day estimate fitted to the last 90 days of ESI trade history. Ranges are model intervals, not a promise.
       </div>
+      {(p.best_buy_region_id > 0 || (p.regional_gaps?.length ?? 0) > 0) && (
+        <div style={{ marginTop: 18 }}>
+          <div className="row spread" style={{ alignItems: 'baseline' }}>
+            <h3 style={{ margin: 0 }}>Cross-region gap</h3>
+            <span className="small muted">current live regional spread · forecast vs the cheapest region</span>
+          </div>
+          <div className="detail-grid" style={{ marginTop: 8 }}>
+            <div>
+              <div className="stat-label">Best buy · cheapest</div>
+              <div className="stat-value"><span className="conf">{isk(p.best_buy_price)}</span></div>
+              <div className="small muted">{p.best_buy_region_name || `Region #${p.best_buy_region_id}`}</div>
+            </div>
+            <div>
+              <div className="stat-label">Best sell · priciest</div>
+              <div className="stat-value"><span className="conf">{isk(p.best_sell_price)}</span></div>
+              <div className="small muted">{p.best_sell_region_name || `Region #${p.best_sell_region_id}`}</div>
+            </div>
+            <div>
+              <div className="stat-label">Current gap</div>
+              <div className="stat-value"><Delta value={p.cross_region_gap_pct} goodUp /></div>
+            </div>
+            <div>
+              <div className="stat-label">Predicted gap</div>
+              <div className="stat-value"><Delta value={p.predicted_gap_pct} goodUp /></div>
+            </div>
+          </div>
+          {p.regional_gaps?.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 10 }}>
+              <table>
+                <thead>
+                  <tr><th>Region</th><th className="num">Sell p5</th><th className="num">vs current</th></tr>
+                </thead>
+                <tbody>
+                  {p.regional_gaps.map((g) => (
+                    <tr key={g.region_id}>
+                      <td className="name">{g.region_name || `Region #${g.region_id}`}</td>
+                      <td className="num">{isk(g.sell_p5)}</td>
+                      <td className="num"><Delta value={g.vs_current_pct} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="small muted" style={{ marginTop: 8 }}>
+            Current gap is the live spread between the cheapest and most expensive regional sell prices{p.cross_region_gap_pct != null ? ` (${pct(p.cross_region_gap_pct, 1)})` : ''}. The predicted gap compares this region&apos;s 30-day forecast sell price with the cheapest current region.
+          </div>
+        </div>
+      )}
     </Card>
   )
 }
@@ -166,7 +215,7 @@ export default function Prediction() {
       <div className="page-head">
         <div>
           <h1>Price forecast</h1>
-          <p>Thirty-day Holt-trend estimates for the items with enough trade history, with 80% and 95% model intervals. Pick an item to fit a forecast, or review the predictions stored for a region.</p>
+          <p>Thirty-day Holt-trend estimates for every item with enough trade history, with 80% and 95% model intervals. No confidence cutoff is applied when the forecasts are calculated; the confidence score is shown so you can judge each one. Pick an item to fit a forecast, or review the predictions stored for a region.</p>
         </div>
       </div>
 
@@ -204,6 +253,7 @@ export default function Prediction() {
                     { key: 'range80', label: '80% range', num: true, render: (p) => <span className="conf">{isk(p.low_80)} – {isk(p.high_80)}</span> },
                     { key: 'range95', label: '95% range', num: true, render: (p) => <span className="conf">{isk(p.low_95)} – {isk(p.high_95)}</span> },
                     { key: 'confidence', label: 'Confidence', num: true, render: (p) => <ConfidenceMeter value={p.confidence} /> },
+                    { key: 'cross_region_gap_pct', label: 'Region gap', num: true, render: (p) => (p.cross_region_gap_pct ? <Delta value={p.cross_region_gap_pct} goodUp /> : '—') },
                     { key: 'predicted_volume', label: 'Volume / day', num: true, render: (p) => num(p.predicted_volume) },
                   ]}
                 />

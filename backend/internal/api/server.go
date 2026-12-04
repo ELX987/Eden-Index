@@ -94,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/arbitrage", s.arbitrage)
 	mux.HandleFunc("GET /api/v1/index", s.edenIndex)
 	mux.HandleFunc("POST /api/v1/appraisal", s.appraisal)
+	mux.HandleFunc("POST /api/v1/appraisal/history", s.appraisalHistory)
 	mux.HandleFunc("GET /api/v1/tracked", s.tracked)
 	mux.HandleFunc("POST /api/v1/tracked", s.admin(s.addTracked))
 	mux.HandleFunc("DELETE /api/v1/tracked/{id}", s.admin(s.removeTracked))
@@ -994,8 +995,10 @@ func joinInts(ids []int) string {
 // appraisal values a pasted item list: POST {"text": "...", "location": id}.
 func (s *Server) appraisal(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text     string `json:"text"`
-		Location int    `json:"location"`
+		Text         string  `json:"text"`
+		Location     int     `json:"location"`
+		PricePercent float64 `json:"price_percent"`
+		RefineYield  float64 `json:"refine_yield"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "body must be {\"text\": \"...\", \"location\": <region or hub station id>}")
@@ -1004,7 +1007,8 @@ func (s *Server) appraisal(w http.ResponseWriter, r *http.Request) {
 	if body.Location <= 0 {
 		body.Location = service.ReferenceHub
 	}
-	res, err := s.analysis.Appraise(r.Context(), body.Text, body.Location)
+	opts := service.AppraisalOptions{PricePercent: body.PricePercent, RefineYield: body.RefineYield}
+	res, err := s.analysis.AppraiseWithOptions(r.Context(), body.Text, body.Location, opts)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -1019,7 +1023,7 @@ func (s *Server) appraisal(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(missing) > 0 && s.worker != nil {
 		s.ensureDetails(missing)
-		if again, err := s.analysis.Appraise(r.Context(), body.Text, body.Location); err == nil {
+		if again, err := s.analysis.AppraiseWithOptions(r.Context(), body.Text, body.Location, opts); err == nil {
 			res = again
 		}
 	}

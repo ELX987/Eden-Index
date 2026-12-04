@@ -60,6 +60,13 @@ type Config struct {
 	ContractInterval    time.Duration // EDEN_CONTRACT_INTERVAL (default 30m; ESI caches public contracts for 30 min)
 	ContractItemBudget  int           // EDEN_CONTRACT_ITEM_BUDGET, max contract item fetches per scan (default 4000)
 	ContractAlertProfit float64       // EDEN_CONTRACT_ALERT_PROFIT, post contracts with at least this net profit to the webhook (0 = off)
+
+	// Zkillboard (external public killboard; supplements MER/ESI on the system
+	// threat page). The API is rate-limited and has no authentication.
+	DisableZkill bool    // EDEN_NO_ZKILL=1 disables Zkillboard ingestion
+	ZkillBaseURL string  // EDEN_ZKILL_BASE (default https://zkillboard.com/api)
+	ZkillRate    float64 // EDEN_ZKILL_RPS, max requests per second (default 1)
+	ZkillLimit   int     // EDEN_ZKILL_LIMIT, systems refreshed per run (default 300)
 }
 
 // DefaultContractRegions are the five empire trade hub regions.
@@ -105,6 +112,11 @@ func Load() *Config {
 		ContractInterval:    envDuration("EDEN_CONTRACT_INTERVAL", 30*time.Minute),
 		ContractItemBudget:  envInt("EDEN_CONTRACT_ITEM_BUDGET", 4000),
 		ContractAlertProfit: envFloat("EDEN_CONTRACT_ALERT_PROFIT", 0),
+
+		DisableZkill: envBool("EDEN_NO_ZKILL"),
+		ZkillBaseURL: strings.TrimRight(env("EDEN_ZKILL_BASE", "https://zkillboard.com/api"), "/"),
+		ZkillRate:    envFloat("EDEN_ZKILL_RPS", 1),
+		ZkillLimit:   envInt("EDEN_ZKILL_LIMIT", 300),
 	}
 }
 

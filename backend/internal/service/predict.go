@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+// PredictionRegionGap is one region's current sell price for a forecast type,
+// used to show the live cross-region spread alongside the forecast.
+type PredictionRegionGap struct {
+	RegionID     int     `json:"region_id"`
+	RegionName   string  `json:"region_name"`
+	SellP5       float64 `json:"sell_p5"`
+	VsCurrentPct float64 `json:"vs_current_pct"`
+}
+
 // PricePrediction is a forward-looking price estimate for one type in one
 // region. It is kept in memory by the API and persisted in type_predictions.
 type PricePrediction struct {
@@ -28,6 +37,16 @@ type PricePrediction struct {
 	AsOf            string  `json:"as_of"`
 	ComputedAt      string  `json:"computed_at"`
 	TypeName        string  `json:"type_name,omitempty"`
+
+	BestBuyRegionID    int                   `json:"best_buy_region_id,omitempty"`
+	BestBuyRegionName  string                `json:"best_buy_region_name,omitempty"`
+	BestBuyPrice       float64               `json:"best_buy_price,omitempty"`
+	BestSellRegionID   int                   `json:"best_sell_region_id,omitempty"`
+	BestSellRegionName string                `json:"best_sell_region_name,omitempty"`
+	BestSellPrice      float64               `json:"best_sell_price,omitempty"`
+	CrossRegionGapPct  float64               `json:"cross_region_gap_pct"`
+	PredictedGapPct    float64               `json:"predicted_gap_pct"`
+	RegionalGaps       []PredictionRegionGap `json:"regional_gaps,omitempty"`
 }
 
 const (
@@ -128,25 +147,92 @@ func (a *Analysis) PredictPrice(ctx context.Context, typeID, regionID int) (*Pri
 	predictedSellP5 := predictedAvg * (1 - spread/2)
 	predictedBuyMax := predictedSellP5 * 0.80
 
-	volumeRows := valid
-	if len(volumeRows) > 30 {
-		volumeRows = volumeRows[len(volumeRows)-30:]
+	volume := 0.0
+	if len(valid) > 0 {
+		var volumeSum int64
+		for _, row := range valid {
+			volumeSum += row.Volume
+		}
+		volume = float64(volumeSum) / float64(len(valid))
 	}
-	var volumeSum int64
-	for _, row := range volumeRows {
-		volumeSum += row.Volume
-	}
-	volume := float64(volumeSum) / float64(len(volumeRows))
 	if volume < 1 {
 		volume = 1
 	}
-	if volume > 1e6 {
-		volume = 1e6
-	}
+	// Daily volume is intentionally not capped: high-volume commodities can
+	// trade well over a million units a day, and the forecast should say so.
+	// It is averaged over every valid row in the 90-day window.
 
 	vsCurrent := 0.0
 	if currentSellP5 > 0 {
 		vsCurrent = (predictedAvg/currentSellP5 - 1) * 100
+	}
+
+	// Cross-region spread from the live regional order books. Missing data
+	// simply leaves the gap fields at zero.
+	var regionalGaps []PredictionRegionGap
+	var bestBuyID, bestSellID int
+	var bestBuyName, bestSellName string
+	var bestBuyPrice, bestSellPrice float64
+	regionSnaps, err := a.DB.CurrentSnapshotsForTypes(ctx, []int{typeID}, nil)
+	if err != nil {
+		return nil, err
+	}
+	regions := make(map[int]Region)
+	if len(regionSnaps) > 0 {
+		regions, err = a.Regions(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	type gapCandidate struct {
+		id    int
+		name  string
+		price float64
+	}
+	seenRegion := make(map[int]bool, len(regionSnaps))
+	byRegion := make([]gapCandidate, 0, len(regionSnaps))
+	for i := range regionSnaps {
+		snap := &regionSnaps[i]
+		if seenRegion[snap.RegionID] {
+			continue
+		}
+		price := 0.0
+		if snap.SellP5 != nil {
+			if *snap.SellP5 > 0 {
+				price = *snap.SellP5
+			}
+		} else if snap.SellMin != nil && *snap.SellMin > 0 {
+			price = *snap.SellMin
+		}
+		if price <= 0 {
+			continue
+		}
+		seenRegion[snap.RegionID] = true
+		byRegion = append(byRegion, gapCandidate{id: snap.RegionID, name: regions[snap.RegionID].Name, price: price})
+	}
+	if len(byRegion) > 0 {
+		sort.Slice(byRegion, func(i, j int) bool { return byRegion[i].price < byRegion[j].price })
+		cheapest, priciest := byRegion[0], byRegion[len(byRegion)-1]
+		bestBuyID, bestBuyName, bestBuyPrice = cheapest.id, cheapest.name, cheapest.price
+		bestSellID, bestSellName, bestSellPrice = priciest.id, priciest.name, priciest.price
+		for _, gap := range byRegion {
+			if len(regionalGaps) >= 8 {
+				break
+			}
+			g := PredictionRegionGap{RegionID: gap.id, RegionName: gap.name, SellP5: gap.price}
+			if currentSellP5 > 0 {
+				g.VsCurrentPct = (gap.price/currentSellP5 - 1) * 100
+			}
+			regionalGaps = append(regionalGaps, g)
+		}
+	}
+	crossRegionGap := 0.0
+	if bestBuyPrice > 0 && bestSellPrice > 0 {
+		crossRegionGap = (bestSellPrice/bestBuyPrice - 1) * 100
+	}
+	predictedGap := 0.0
+	if bestBuyPrice > 0 && predictedSellP5 > 0 {
+		predictedGap = (predictedSellP5/bestBuyPrice - 1) * 100
 	}
 
 	historyDays := len(valid)
@@ -175,6 +261,16 @@ func (a *Analysis) PredictPrice(ctx context.Context, typeID, regionID int) (*Pri
 		VsCurrentPct:    vsCurrent,
 		AsOf:            now.Format(time.RFC3339),
 		ComputedAt:      now.Format(time.RFC3339),
+
+		BestBuyRegionID:    bestBuyID,
+		BestBuyRegionName:  bestBuyName,
+		BestBuyPrice:       bestBuyPrice,
+		BestSellRegionID:   bestSellID,
+		BestSellRegionName: bestSellName,
+		BestSellPrice:      bestSellPrice,
+		CrossRegionGapPct:  crossRegionGap,
+		PredictedGapPct:    predictedGap,
+		RegionalGaps:       regionalGaps,
 	}, nil
 }
 
@@ -186,7 +282,10 @@ func (a *Analysis) PredictTop(ctx context.Context, regionID int, minConfidence f
 	}
 	q := `SELECT tp.type_id, tp.region_id, tp.method, tp.predicted_sell_p5, tp.predicted_buy_max,
 		tp.predicted_avg, tp.predicted_volume, tp.low_80, tp.high_80, tp.low_95, tp.high_95,
-		tp.confidence, tp.history_days, tp.as_of, tp.computed_at, COALESCE(t.name, '') AS type_name
+		tp.confidence, tp.history_days, tp.as_of, tp.computed_at, COALESCE(t.name, '') AS type_name,
+		tp.best_buy_region_id, tp.best_buy_region_name, tp.best_buy_price,
+		tp.best_sell_region_id, tp.best_sell_region_name, tp.best_sell_price,
+		tp.cross_region_gap_pct, tp.predicted_gap_pct
 		FROM type_predictions tp
 		LEFT JOIN types t ON t.type_id = tp.type_id`
 	args := make([]any, 0, 3)
@@ -215,7 +314,10 @@ func (a *Analysis) PredictTop(ctx context.Context, regionID int, minConfidence f
 		var p PricePrediction
 		if err := rows.Scan(&p.TypeID, &p.RegionID, &p.Method, &p.PredictedSellP5, &p.PredictedBuyMax,
 			&p.PredictedAvg, &p.PredictedVolume, &p.Low80, &p.High80, &p.Low95, &p.High95,
-			&p.Confidence, &p.HistoryDays, &p.AsOf, &p.ComputedAt, &p.TypeName); err != nil {
+			&p.Confidence, &p.HistoryDays, &p.AsOf, &p.ComputedAt, &p.TypeName,
+			&p.BestBuyRegionID, &p.BestBuyRegionName, &p.BestBuyPrice,
+			&p.BestSellRegionID, &p.BestSellRegionName, &p.BestSellPrice,
+			&p.CrossRegionGapPct, &p.PredictedGapPct); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -228,17 +330,27 @@ func (a *Analysis) PredictTop(ctx context.Context, regionID int, minConfidence f
 func (d *Database) RecordPrediction(ctx context.Context, p PricePrediction) error {
 	const q = `INSERT INTO type_predictions
 		(type_id, region_id, as_of, method, predicted_sell_p5, predicted_buy_max, predicted_avg,
-		predicted_volume, low_80, high_80, low_95, high_95, confidence, history_days, computed_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		predicted_volume, low_80, high_80, low_95, high_95, confidence, history_days, computed_at,
+		best_buy_region_id, best_buy_region_name, best_buy_price,
+		best_sell_region_id, best_sell_region_name, best_sell_price,
+		cross_region_gap_pct, predicted_gap_pct)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (type_id, region_id) DO UPDATE SET
 		as_of=excluded.as_of, method=excluded.method, predicted_sell_p5=excluded.predicted_sell_p5,
 		predicted_buy_max=excluded.predicted_buy_max, predicted_avg=excluded.predicted_avg,
 		predicted_volume=excluded.predicted_volume, low_80=excluded.low_80, high_80=excluded.high_80,
 		low_95=excluded.low_95, high_95=excluded.high_95, confidence=excluded.confidence,
-		history_days=excluded.history_days, computed_at=excluded.computed_at`
+		history_days=excluded.history_days, computed_at=excluded.computed_at,
+		best_buy_region_id=excluded.best_buy_region_id, best_buy_region_name=excluded.best_buy_region_name,
+		best_buy_price=excluded.best_buy_price, best_sell_region_id=excluded.best_sell_region_id,
+		best_sell_region_name=excluded.best_sell_region_name, best_sell_price=excluded.best_sell_price,
+		cross_region_gap_pct=excluded.cross_region_gap_pct, predicted_gap_pct=excluded.predicted_gap_pct`
 	_, err := d.exec(ctx, q, p.TypeID, p.RegionID, p.AsOf, p.Method, p.PredictedSellP5,
 		p.PredictedBuyMax, p.PredictedAvg, p.PredictedVolume, p.Low80, p.High80, p.Low95,
-		p.High95, p.Confidence, p.HistoryDays, p.ComputedAt)
+		p.High95, p.Confidence, p.HistoryDays, p.ComputedAt,
+		p.BestBuyRegionID, p.BestBuyRegionName, p.BestBuyPrice,
+		p.BestSellRegionID, p.BestSellRegionName, p.BestSellPrice,
+		p.CrossRegionGapPct, p.PredictedGapPct)
 	return err
 }
 

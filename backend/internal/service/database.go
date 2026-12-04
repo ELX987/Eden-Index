@@ -250,6 +250,18 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 `
 
+// ensureColumn adds a column to an existing table when an older database
+// predates it. Table and column names are internal constants, never user input.
+func (d *Database) ensureColumn(ctx context.Context, table, column, def string) error {
+	if _, err := d.DB.ExecContext(ctx, fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, column, table)); err == nil {
+		return nil
+	}
+	if _, err := d.DB.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, def)); err != nil {
+		return fmt.Errorf("add %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
 func (d *Database) migrate(ctx context.Context) error {
 	for _, stmt := range strings.Split(SchemaSQL(d.driver), ";") {
 		if s := strings.TrimSpace(stmt); s != "" {
@@ -262,6 +274,20 @@ func (d *Database) migrate(ctx context.Context) error {
 	if _, err := d.DB.ExecContext(ctx, `SELECT outlier FROM market_history LIMIT 0`); err != nil {
 		if _, err := d.DB.ExecContext(ctx, `ALTER TABLE market_history ADD COLUMN outlier INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("add outlier column: %w", err)
+		}
+	}
+	for _, col := range []struct{ name, def string }{
+		{"best_buy_region_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"best_buy_region_name", "TEXT NOT NULL DEFAULT ''"},
+		{"best_buy_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+		{"best_sell_region_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"best_sell_region_name", "TEXT NOT NULL DEFAULT ''"},
+		{"best_sell_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+		{"cross_region_gap_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+		{"predicted_gap_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+	} {
+		if err := d.ensureColumn(ctx, "type_predictions", col.name, col.def); err != nil {
+			return err
 		}
 	}
 	if err := d.recomputeOutliersOnce(ctx); err != nil {

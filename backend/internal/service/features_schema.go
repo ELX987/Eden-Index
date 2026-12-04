@@ -101,6 +101,14 @@ CREATE TABLE IF NOT EXISTS type_predictions (
     high_95           DOUBLE PRECISION NOT NULL,
     confidence        DOUBLE PRECISION NOT NULL,
     history_days      INTEGER NOT NULL,
+    best_buy_region_id   INTEGER NOT NULL DEFAULT 0,
+    best_buy_region_name TEXT NOT NULL DEFAULT '',
+    best_buy_price       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    best_sell_region_id  INTEGER NOT NULL DEFAULT 0,
+    best_sell_region_name TEXT NOT NULL DEFAULT '',
+    best_sell_price      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cross_region_gap_pct DOUBLE PRECISION NOT NULL DEFAULT 0,
+    predicted_gap_pct    DOUBLE PRECISION NOT NULL DEFAULT 0,
     computed_at       TEXT NOT NULL,
     PRIMARY KEY (type_id, region_id)
 );
@@ -108,6 +116,28 @@ CREATE INDEX IF NOT EXISTS idx_predictions_asof ON type_predictions (computed_at
 CREATE INDEX IF NOT EXISTS idx_predictions_region ON type_predictions (region_id, confidence DESC);
 `
 
+// zkillSchemaSQL stores the external Zkillboard activity snapshot used by the
+// system threat page alongside the MER/ESI inputs.
+const zkillSchemaSQL = `
+CREATE TABLE IF NOT EXISTS system_zkill (
+    system_id                 INTEGER PRIMARY KEY,
+    computed_at               TEXT NOT NULL,
+    kills_30d                 REAL NOT NULL DEFAULT 0,
+    isk_destroyed_30d         REAL NOT NULL DEFAULT 0,
+    isk_lost_30d              REAL NOT NULL DEFAULT 0,
+    capital_engagements_30d   INTEGER NOT NULL DEFAULT 0,
+    super_engagements_30d     INTEGER NOT NULL DEFAULT 0,
+    blackops_engagements_30d  INTEGER NOT NULL DEFAULT 0,
+    mining_ships_30d          INTEGER NOT NULL DEFAULT 0,
+    ratting_ships_30d         INTEGER NOT NULL DEFAULT 0,
+    active_pilots_30d         REAL NOT NULL DEFAULT 0,
+    activity_score            REAL NOT NULL DEFAULT 0,
+    top_groups                TEXT NOT NULL DEFAULT '',
+    source                    TEXT NOT NULL DEFAULT 'zkillboard'
+);
+CREATE INDEX IF NOT EXISTS idx_system_zkill_activity ON system_zkill (activity_score DESC);
+`
+
 func featureSchemaSQL() string {
-	return crossmarketSchemaSQL + vulnerabilitySchemaSQL + predictionSchemaSQL
+	return crossmarketSchemaSQL + vulnerabilitySchemaSQL + predictionSchemaSQL + zkillSchemaSQL
 }
