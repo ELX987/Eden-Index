@@ -51,6 +51,7 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
 		"recent_errors":    errs,
 		"counts":           counts,
 		"static_loaded_at": staticAt,
+		"zkill":            s.zkillFreshness(ctx),
 		"esi":              s.ing.ESI.Stats(),
 		"resources":        s.resources(ctx),
 		"server_alerts":    len(alerts),
@@ -77,6 +78,51 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
 		resp["tranquility_error"] = esiErr
 	}
 	writeJSON(w, 200, resp)
+}
+
+// zkillFreshness reports how many Zkillboard snapshots are stored and whether
+// the newest/older rows are still inside the 24h freshness window.
+func (s *Server) zkillFreshness(ctx context.Context) map[string]any {
+	out := map[string]any{
+		"rows":        0,
+		"fresh_rows":  0,
+		"stale_rows":  0,
+		"latest":      "",
+		"oldest":      "",
+		"fresh":       false,
+		"fresh_hours": 24,
+	}
+	if s.db == nil || s.db.DB == nil {
+		out["error"] = "database unavailable"
+		return out
+	}
+	var rows, fresh int
+	var oldest, latest string
+	if err := s.db.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MIN(computed_at), ''), COALESCE(MAX(computed_at), '')
+		FROM system_zkill`).Scan(&rows, &oldest, &latest); err != nil {
+		out["error"] = err.Error()
+		return out
+	}
+	out["rows"] = rows
+	out["oldest"] = oldest
+	out["latest"] = latest
+	if rows > 0 {
+		cutoff := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+		if err := s.db.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM system_zkill WHERE computed_at>=?`, cutoff).Scan(&fresh); err != nil {
+			out["error"] = err.Error()
+		} else {
+			out["fresh_rows"] = fresh
+			out["stale_rows"] = rows - fresh
+		}
+	}
+	if latest != "" {
+		if t, err := time.Parse(time.RFC3339, latest); err == nil {
+			age := time.Since(t)
+			out["latest_age_seconds"] = int(age.Seconds())
+			out["fresh"] = age <= 24*time.Hour
+		}
+	}
+	return out
 }
 
 // resources reports process and database resource usage.

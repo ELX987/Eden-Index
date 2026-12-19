@@ -107,28 +107,43 @@ func (c *ZkillClient) SystemStats(ctx context.Context, systemID, days int) (*ser
 	return z, nil
 }
 
-// wait enforces the shared minimum interval between requests.
+// wait enforces the shared minimum interval between requests. The mutex is
+// only held while checking/reserving a slot, never while sleeping, so a
+// canceled request returns promptly and cannot block other callers.
 func (c *ZkillClient) wait(ctx context.Context) error {
 	rate := c.Rate
 	if rate <= 0 {
 		rate = 1
 	}
 	interval := time.Duration(float64(time.Second) / rate)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.last.IsZero() {
-		if wait := interval - time.Since(c.last); wait > 0 {
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-timer.C:
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		now := time.Now()
+		if c.last.IsZero() || !now.Before(c.last.Add(interval)) {
+			if err := ctx.Err(); err != nil {
+				c.mu.Unlock()
+				return err
 			}
+			c.last = now
+			c.mu.Unlock()
+			return nil
+		}
+		wait := time.Until(c.last.Add(interval))
+		c.mu.Unlock()
+		if wait <= 0 {
+			continue
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
-	c.last = time.Now()
-	return nil
 }
 
 // flexFloat decodes a JSON number that may also be a numeric string.
@@ -525,8 +540,10 @@ func isZkillRatting(name string) bool {
 	return false
 }
 
-// runZkillJob refreshes Zkillboard stats for the highest-scoring systems. It
-// reports progress every 25 systems and caps the number of recorded errors.
+// runZkillJob refreshes Zkillboard stats for the highest-scoring systems. On
+// a fresh database where vulnerability scores have not been stored yet it
+// falls back to the solar-system catalog so the zkill table still fills on the
+// first run. It reports progress every 25 systems and caps recorded errors.
 func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 	if w == nil || w.DB == nil {
 		return fmt.Errorf("worker database is nil")
@@ -545,18 +562,47 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 	if err != nil {
 		return err
 	}
-	if len(systems) == 0 {
-		rep.Progress("no scored systems to refresh from Zkillboard")
+	ids := make([]int, 0, len(systems))
+	for _, sv := range systems {
+		if id := sv.System.SystemID; id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		all, err := w.DB.AllSolarSystems(ctx)
+		if err != nil {
+			return err
+		}
+		for id := range all {
+			if id > 0 {
+				ids = append(ids, id)
+			}
+		}
+		sort.Ints(ids)
+		if len(ids) > limit {
+			ids = ids[:limit]
+		}
+		if len(ids) > 0 {
+			rep.Progress(fmt.Sprintf("no scored systems yet; refreshing %d solar systems from Zkillboard", len(ids)))
+		}
+	}
+	if len(ids) == 0 {
+		// On a fresh install the MER/static job may still be loading solar
+		// systems; failing makes the scheduler retry sooner than 24h instead
+		// of leaving the zkill table empty for a full day.
+		if _, hasMER := w.jobs[JobMER]; hasMER {
+			return fmt.Errorf("no solar systems loaded yet for Zkillboard refresh")
+		}
+		rep.Progress("no solar systems to refresh from Zkillboard")
 		return nil
 	}
 
 	processed, reported := 0, 0
-	updated := make([]int, 0, len(systems))
-	for _, sv := range systems {
+	updated := make([]int, 0, len(ids))
+	for _, id := range ids {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		id := sv.System.SystemID
 		z, err := w.zkill.SystemStats(ctx, id, 30)
 		if err != nil {
 			if reported < 25 {
@@ -576,7 +622,7 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 		processed++
 		rep.AddItems(1)
 		if processed%25 == 0 {
-			rep.Progress(fmt.Sprintf("%d/%d systems refreshed from Zkillboard", processed, len(systems)))
+			rep.Progress(fmt.Sprintf("%d/%d systems refreshed from Zkillboard", processed, len(ids)))
 		}
 	}
 	// Fold the fresh external activity into the stored vulnerability score in
@@ -597,7 +643,7 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 			rep.Progress(fmt.Sprintf("%d vulnerability scores updated with Zkillboard activity", len(scores)))
 		}
 	}
-	rep.Progress(fmt.Sprintf("%d/%d systems refreshed from Zkillboard", processed, len(systems)))
+	rep.Progress(fmt.Sprintf("%d/%d systems refreshed from Zkillboard", processed, len(ids)))
 	return nil
 }
 
@@ -606,6 +652,25 @@ const zkillFresh = 24 * time.Hour
 // ZkillEnabled reports whether live Zkillboard refreshes are configured.
 func (w *Worker) ZkillEnabled() bool {
 	return w != nil && w.zkill != nil
+}
+
+// RefreshZkillForSystem always fetches the live snapshot (used by the explicit
+// POST refresh action) and stores it.
+func (w *Worker) RefreshZkillForSystem(ctx context.Context, systemID int) (*service.ZkillStats, error) {
+	if w == nil || w.DB == nil {
+		return nil, fmt.Errorf("worker database is nil")
+	}
+	if w.zkill == nil {
+		return nil, fmt.Errorf("zkillboard client is not configured")
+	}
+	live, err := w.zkill.SystemStats(ctx, systemID, 30)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.DB.UpsertZkillStats(ctx, *live); err != nil {
+		return nil, err
+	}
+	return live, nil
 }
 
 // ZkillForSystem returns stored stats when fresh, otherwise fetches live

@@ -24,7 +24,7 @@ export default function ContractItems() {
           <h1>Items on contracts vs the market</h1>
           <p>Item exchanges grouped by item. <b>Market Price</b> is the cheapest live sell order in the region, <b>Contract Price</b> the cheapest per-unit ask on single-item contracts, and <b>ICW Price</b> (Inferred Contract Weighted) the cheapest unit price implied by multi-item contracts once each contract price is split across its items by their market value. Negative “vs Jita” means contracts are cheaper than the market.</p>
         </div>
-        <a href={csvUrl('/contracts/items', { region: region || undefined, q: query || undefined, limit: 5000 })} download><button type="button">Export CSV</button></a>
+        <a className="btn-link" href={csvUrl('/contracts/items', { region: region || undefined, q: query || undefined, limit: 5000 })} download>Export CSV</a>
       </div>
       <Card>
         <form className="controls" style={{ alignItems: 'flex-end' }} onSubmit={(e) => { e.preventDefault(); setQuery(q.trim()) }}>

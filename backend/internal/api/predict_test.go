@@ -64,6 +64,7 @@ func TestPredictionAPI(t *testing.T) {
 		t.Errorf("invalid prediction values: %+v", p)
 	}
 
+	// GET is a read-only preview: it must not persist a prediction snapshot.
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/predictions?regionId=10000002", nil))
 	if rec.Code != http.StatusOK {
@@ -73,6 +74,28 @@ func TestPredictionAPI(t *testing.T) {
 		Count       int                       `json:"count"`
 		Predictions []service.PricePrediction `json:"predictions"`
 	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("invalid list json: %v", err)
+	}
+	if list.Count != 0 || len(list.Predictions) != 0 {
+		t.Errorf("GET detail persisted a prediction: count = %d, predictions = %d", list.Count, len(list.Predictions))
+	}
+
+	// The explicit POST action computes and stores the snapshot.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/prediction/34/10000002", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST detail -> %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/predictions?regionId=10000002", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list -> %d: %s", rec.Code, rec.Body.String())
+	}
+	list = struct {
+		Count       int                       `json:"count"`
+		Predictions []service.PricePrediction `json:"predictions"`
+	}{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("invalid list json: %v", err)
 	}

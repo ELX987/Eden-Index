@@ -198,7 +198,7 @@ export default function Prediction() {
       <>
         <div className="page-head">
           <div className="crumbs"><Link to="/prediction">Price forecast</Link> <span>/</span> <Link to={`/item/${typeId}`}>{names[Number(typeId)] ?? `Item ${typeId}`}</Link></div>
-          <div className="row"><Link to="/prediction"><button className="ghost">← All forecasts</button></Link></div>
+          <div className="row"><Link className="btn-link" to="/prediction">← All forecasts</Link></div>
         </div>
         <ErrorBox error={detail.error} />
         {detail.loading && !detail.data ? <Loading label="Fitting the forecast…" /> : (

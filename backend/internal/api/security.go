@@ -4,11 +4,18 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// isHealthPath reports whether a path is a liveness/readiness endpoint that
+// must stay reachable when rate limits or concurrency slots are saturated.
+func isHealthPath(path string) bool {
+	return path == "/api/v1/health" || path == "/healthz"
+}
 
 // ---------------------------------------------------------------------------
 // Client identity
@@ -136,6 +143,28 @@ func requestCost(r *http.Request) float64 {
 	switch {
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/appraisal"):
 		return 5
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/industry/"):
+		if strings.HasSuffix(p, "/cost") || strings.HasSuffix(p, "/tree") || strings.HasSuffix(p, "/plan") {
+			return 5
+		}
+		return 3
+	case strings.HasPrefix(p, "/api/v1/industry/"):
+		switch {
+		case strings.HasSuffix(p, "/overview"), strings.HasSuffix(p, "/margin"),
+			strings.HasSuffix(p, "/forecast"), strings.HasSuffix(p, "/bpc-value"):
+			return 3
+		default:
+			// Cheap, cached/static lookups: profiles, recipes, items, history.
+			return 1
+		}
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/prediction/"):
+		return 5
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/arbitrage/jumps"):
+		return 5
+	case r.Method == http.MethodPost && (strings.HasSuffix(p, "/refresh") || strings.HasSuffix(p, "/details")):
+		return 5
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/queue"):
+		return 3
 	case strings.HasSuffix(p, "/arbitrage"), strings.HasSuffix(p, "/heatmap"), strings.HasSuffix(p, "/compare"),
 		strings.HasSuffix(p, "/history"), strings.Contains(p, "/contracts/opportunities"):
 		return 3
@@ -153,7 +182,7 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 		s.limiter = newIPLimiter(s.cfg.RateLimit, s.cfg.RateBurst)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/v1/health" {
+		if !strings.HasPrefix(r.URL.Path, "/api/") || isHealthPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -181,7 +210,7 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 // that cannot serve them. Health is exempt so monitors keep working.
 func (s *Server) concurrency(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/health" {
+		if isHealthPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -205,6 +234,18 @@ func (s *Server) concurrency(next http.Handler) http.Handler {
 // ---------------------------------------------------------------------------
 // CORS
 
+// configuredOrigins splits EDEN_CORS_ORIGIN, which may list comma-separated
+// origins in addition to the historical single value.
+func (s *Server) configuredOrigins() []string {
+	var out []string
+	for _, o := range strings.Split(s.cfg.CORSOrigin, ",") {
+		if o = strings.TrimRight(strings.TrimSpace(o), "/"); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // cors only answers cross-origin requests from EDEN_CORS_ORIGIN. The bundled
 // frontend is same-origin and needs no CORS at all. Credentials (the admin
 // cookie) are never allowed cross-origin.
@@ -212,8 +253,19 @@ func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && s.cfg.CORSOrigin != "" {
 			origin := r.Header.Get("Origin")
-			if s.cfg.CORSOrigin == "*" || origin == s.cfg.CORSOrigin {
-				w.Header().Set("Access-Control-Allow-Origin", s.cfg.CORSOrigin)
+			allowed := ""
+			if strings.TrimSpace(s.cfg.CORSOrigin) == "*" {
+				allowed = "*"
+			} else if origin != "" {
+				for _, o := range s.configuredOrigins() {
+					if strings.EqualFold(o, strings.TrimRight(origin, "/")) {
+						allowed = origin
+						break
+					}
+				}
+			}
+			if allowed != "" {
+				w.Header().Set("Access-Control-Allow-Origin", allowed)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Token")
 				w.Header().Add("Vary", "Origin")
@@ -227,16 +279,97 @@ func (s *Server) cors(next http.Handler) http.Handler {
 	})
 }
 
+type hostPort struct {
+	host string
+	port string
+}
+
+func parseHostPort(value string) (hostPort, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.ContainsAny(value, " /\\?#@,") {
+		return hostPort{}, false
+	}
+	u, err := url.Parse("//" + value)
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return hostPort{}, false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return hostPort{}, false
+	}
+	return hostPort{host: host, port: u.Port()}, true
+}
+
+func normalizeOrigin(raw string) (scheme, host, port string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", "", false
+	}
+	return scheme, strings.ToLower(u.Hostname()), u.Port(), u.Hostname() != ""
+}
+
+func originMatchesHost(originScheme, originHost, originPort string, hp hostPort) bool {
+	if originHost != hp.host {
+		return false
+	}
+	if originPort == "" {
+		if originScheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+	if hp.port == "" {
+		// A proxy or client may omit the default port from Host/Forwarded-Host.
+		return originPort == "80" || originPort == "443"
+	}
+	return originPort == hp.port
+}
+
 // sameOrigin rejects state-changing requests from other sites (CSRF). Browsers
 // always send Origin on cross-site POST/DELETE; Sec-Fetch-Site is checked too
 // where available. Non-browser clients (curl, scripts) send neither.
+//
+// Behind a reverse proxy (EDEN_TRUST_PROXY=1) X-Forwarded-Host is accepted as
+// an allowlisted origin host alongside Host. Explicit EDEN_CORS_ORIGIN values
+// are trusted too. Forwarded headers are never trusted unless configured.
 func (s *Server) sameOrigin(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 		return false
 	}
-	origin := r.Header.Get("Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
 	}
-	return origin == "http://"+r.Host || origin == "https://"+r.Host
+	originScheme, originHost, originPort, ok := normalizeOrigin(origin)
+	if !ok {
+		return false
+	}
+	for _, o := range s.configuredOrigins() {
+		if strings.EqualFold(o, strings.TrimRight(origin, "/")) {
+			return true
+		}
+	}
+	var hosts []string
+	if s.cfg.TrustProxy {
+		for _, h := range strings.Split(r.Header.Get("X-Forwarded-Host"), ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	if r.Host != "" {
+		hosts = append(hosts, r.Host)
+	}
+	for _, h := range hosts {
+		if hp, ok := parseHostPort(h); ok && originMatchesHost(originScheme, originHost, originPort, hp) {
+			return true
+		}
+	}
+	return false
 }

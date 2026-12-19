@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useState } from 'react'
 import { BubbleTools } from '../bubble.js'
 import { Link } from 'react-router-dom'
 import { isk, iskFull, pct, typeIcon, SPACE_CLASSES, monthLabel } from '../format.js'
-import { toast } from '../toast.js'
+import { copyText } from '../clipboard.js'
 
 // Delta shows a signed percentage with an arrow. Colours follow the buyer's
 // perspective used across the app: cheaper (down) is green, pricier is red.
@@ -45,11 +45,25 @@ export function Loading({ label = 'Loading…' }) {
 
 export function ErrorBox({ error }) {
   if (!error) return null
-  return <div className="notice error">Something went wrong: {error.message}</div>
+  return <div className="notice error" role="alert">Something went wrong: {error.message}{error.stale ? ' Showing previously loaded data.' : ''}</div>
 }
 
 export function Empty({ children }) {
   return <div className="empty">{children}</div>
+}
+
+export function QueryState({ loading, error, data, onRetry, empty, label = 'Loading…', children }) {
+  if (error) {
+    return (
+      <div className="grid" style={{ gap: 8 }}>
+        <ErrorBox error={error} />
+        {onRetry && <div><button type="button" className="ghost" onClick={onRetry}>Retry</button></div>}
+      </div>
+    )
+  }
+  if (loading && !data) return <Loading label={label} />
+  if (empty && (!data || (Array.isArray(data) && !data.length))) return <Empty>{empty}</Empty>
+  return children
 }
 
 export function Stat({ label, value, sub }) {
@@ -152,25 +166,34 @@ export function Toaster() {
 export function Price({ value, digits }) {
   if (value === null || value === undefined || Number.isNaN(value)) return <span className="muted">—</span>
   const exact = value >= 100 ? Math.round(value * 100) / 100 : value
-  const copy = (e) => {
-    e.preventDefault()
-    e.stopPropagation()
-    navigator.clipboard?.writeText(String(exact)).then(
-      () => toast(`Copied ${iskFull(exact)}`),
-      () => toast('Clipboard unavailable', 'error'),
-    )
-  }
-  return <span className="price" title={`${iskFull(value)} · click to copy`} onClick={copy}>{isk(value, digits)}</span>
+  return (
+    <button type="button" className="price price-btn" title={`${iskFull(value)} · click to copy`}
+      aria-label={`${iskFull(value)}. Copy exact value`}
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); copyText(exact, `Copied ${iskFull(exact)}`) }}>
+      {isk(value, digits)}
+    </button>
+  )
 }
 
 // SortTable is a sortable, optionally paged and filterable table.
 // columns: [{ key, label, num, render(row), value(row), sortable }]
 // filterKey: row field (or function) matched by the filter box; omit to hide it.
-export function SortTable({ columns, rows, initialSort, initialDir = 'desc', rowKey, rowClass, pageSize = 0, empty = 'No data', filterKey, filterPlaceholder = 'Filter…' }) {
-  const [sort, setSort] = useState(initialSort)
-  const [dir, setDir] = useState(initialDir)
+// Pass sortKey/sortDir (and optionally onSortChange, disableLocalSort) for a
+// controlled server-sorted table.
+export function SortTable({ columns, rows, initialSort, initialDir = 'desc', rowKey, rowClass, pageSize = 0, empty = 'No data', filterKey, filterPlaceholder = 'Filter…', sortKey, sortDir, onSortChange, disableLocalSort = false }) {
+  const controlled = sortKey !== undefined
+  const [innerSort, setInnerSort] = useState(initialSort)
+  const [innerDir, setInnerDir] = useState(initialDir)
   const [shown, setShown] = useState(pageSize)
   const [filter, setFilter] = useState('')
+  const [lastInit, setLastInit] = useState({ sort: initialSort, dir: initialDir })
+  if (!controlled && (lastInit.sort !== initialSort || lastInit.dir !== initialDir)) {
+    setLastInit({ sort: initialSort, dir: initialDir })
+    setInnerSort(initialSort)
+    setInnerDir(initialDir)
+  }
+  const sort = controlled ? sortKey : innerSort
+  const dir = sortDir ?? innerDir
   const filtered = useMemo(() => {
     const f = filter.trim().toLowerCase()
     if (!filterKey || !f) return rows
@@ -178,6 +201,7 @@ export function SortTable({ columns, rows, initialSort, initialDir = 'desc', row
     return rows.filter((r) => String(get(r) ?? '').toLowerCase().includes(f))
   }, [rows, filter, filterKey])
   const sorted = useMemo(() => {
+    if (disableLocalSort) return filtered
     const col = columns.find((c) => c.key === sort)
     if (!col) return filtered
     const val = col.value ?? ((r) => r[col.key])
@@ -193,12 +217,17 @@ export function SortTable({ columns, rows, initialSort, initialDir = 'desc', row
       return dir === 'asc' ? c : -c
     })
     return out
-  }, [filtered, columns, sort, dir])
+  }, [filtered, columns, sort, dir, disableLocalSort])
 
   const click = (c) => {
     if (c.sortable === false) return
-    if (sort === c.key) setDir(dir === 'asc' ? 'desc' : 'asc')
-    else { setSort(c.key); setDir(c.num ? 'desc' : 'asc') }
+    const nextDir = sort === c.key ? (dir === 'asc' ? 'desc' : 'asc') : (c.num ? 'desc' : 'asc')
+    if (controlled || onSortChange) {
+      onSortChange?.(c.key, nextDir, c)
+      return
+    }
+    setInnerSort(c.key)
+    setInnerDir(nextDir)
   }
   const visible = shown ? sorted.slice(0, shown) : sorted
   return (
@@ -212,12 +241,20 @@ export function SortTable({ columns, rows, initialSort, initialDir = 'desc', row
       <table>
         <thead>
           <tr>
-            {columns.map((c) => (
-              <th key={c.key} className={`${c.num ? 'num' : ''} ${c.sortable === false ? '' : 'sortable'}`} onClick={() => click(c)} title={c.title}
-                aria-sort={sort === c.key ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}>
-                {c.label}{sort === c.key ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
-              </th>
-            ))}
+            {columns.map((c) => {
+              const sortable = c.sortable !== false
+              return (
+                <th key={c.key} className={`${c.num ? 'num' : ''} ${sortable ? 'sortable' : ''}`}
+                  title={c.title}
+                  aria-sort={sortable && sort === c.key ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                  {sortable ? (
+                    <button type="button" className="th-sort" onClick={() => click(c)} title={c.title}>
+                      {c.label}{sort === c.key ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
+                    </button>
+                  ) : <span>{c.label}</span>}
+                </th>
+              )
+            })}
           </tr>
         </thead>
         <tbody>
@@ -234,7 +271,7 @@ export function SortTable({ columns, rows, initialSort, initialDir = 'desc', row
       {rows.length > 0 && !filtered.length && <Empty>Nothing matches “{filter}”.</Empty>}
       {shown > 0 && sorted.length > shown && (
         <div className="row" style={{ justifyContent: 'center', padding: 10 }}>
-          <button className="ghost" onClick={() => setShown(shown + pageSize)}>Show more ({sorted.length - shown} remaining)</button>
+          <button type="button" className="ghost" onClick={() => setShown(shown + pageSize)}>Show more ({sorted.length - shown} remaining)</button>
         </div>
       )}
     </div>
@@ -260,12 +297,18 @@ export function ChartTooltip({ active, payload, label, labelFormat, valueFormat 
 export function Legend({ items, hidden = {}, onToggle }) {
   return (
     <div className="legend">
-      {items.map((it) => (
-        <span key={it.key} className={`legend-item ${hidden[it.key] ? 'off' : ''}`} onClick={() => onToggle?.(it.key)}
-          {...(onToggle ? { role: 'button', tabIndex: 0, 'aria-pressed': !hidden[it.key], onKeyDown: (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onToggle(it.key)) } : {})}>
-          <span className="swatch" style={{ background: it.color }} />{it.label}
-        </span>
-      ))}
+      {items.map((it) => {
+        const cls = `legend-item ${hidden[it.key] ? 'off' : ''}`
+        const content = <><span className="swatch" style={{ background: it.color }} />{it.label}</>
+        if (onToggle) {
+          return (
+            <button key={it.key} type="button" className={cls} onClick={() => onToggle(it.key)} aria-pressed={!hidden[it.key]}>
+              {content}
+            </button>
+          )
+        }
+        return <span key={it.key} className={cls}>{content}</span>
+      })}
     </div>
   )
 }

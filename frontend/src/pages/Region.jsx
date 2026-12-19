@@ -34,8 +34,8 @@ export default function Region() {
           <h1 className="row">{r?.name ?? `Region ${id}`} {r && <SpacePill cls={r.space_class} />}</h1>
         </div>
         <div className="row">
-          <Link to={`/market?region=${id}`}><button className="ghost">Browse market</button></Link>
-          {!isRef && !isPlex && <Link to={`/trade?from=${FORGE}&to=${id}`}><button className="ghost">Trade routes from Jita</button></Link>}
+          <Link className="btn-link" to={`/market?region=${id}`}>Browse market</Link>
+          {!isRef && !isPlex && <Link className="btn-link" to={`/trade?from=${FORGE}&to=${id}`}>Trade routes from Jita</Link>}
         </div>
       </div>
       <div className="grid grid-4">

@@ -1,14 +1,22 @@
-import { useMemo, useState } from 'react'
-import { useGroups } from '../hooks.js'
+import { useEffect, useMemo, useState } from 'react'
+import { useGroupsState } from '../hooks.js'
+import { ErrorBox } from './ui.jsx'
 
 // GroupPicker is a hierarchical combobox over the market group tree. The closed
 // input shows the current group's full path; opening it reveals a search box
 // (the same input) and a tree whose rows expand, collapse and select groups.
 export default function GroupPicker({ value, onChange }) {
-  const groups = useGroups()
+  const { data: groups, error, loading, reload } = useGroupsState()
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(() => new Set())
+  const [timedOut, setTimedOut] = useState(false)
+
+  useEffect(() => {
+    if (!open || groups || error) return undefined
+    const id = setTimeout(() => setTimedOut(true), 8000)
+    return () => clearTimeout(id)
+  }, [open, groups, error])
 
   const { byId, paths, roots, kidsByParent } = useMemo(() => {
     const byId = {}
@@ -56,6 +64,7 @@ export default function GroupPicker({ value, onChange }) {
 
   const openTree = () => {
     setOpen(true)
+    setTimedOut(false)
     setQ('')
     setExpanded((prev) => {
       const next = new Set(prev)
@@ -74,22 +83,40 @@ export default function GroupPicker({ value, onChange }) {
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         onChange={(e) => setQ(e.target.value)}
         aria-label="Market group"
+        role="combobox"
+        aria-expanded={open}
+        aria-controls="group-picker-list"
+        aria-autocomplete="list"
         autoComplete="off"
       />
       {open && (
-        <div className="search-results group-tree">
+        <div className="search-results group-tree" id="group-picker-list">
           {q.trim() ? (
             results.length ? results.map((g) => (
-              <div key={g.id} className={`group-row${g.id === value ? ' sel' : ''}`} onMouseDown={() => select(g.id)}>
+              <button key={g.id} type="button" className={`group-row${g.id === value ? ' sel' : ''}`}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => select(g.id)}>
                 <span className="group-chevron empty" />
                 <span className="group-path">{paths[g.id]}</span>
-              </div>
+              </button>
             )) : <div className="empty small">No matching groups.</div>
           ) : (
             <div className="group-tree-scroll">
-              {roots.length ? roots.map((g) => (
+              {error ? (
+                <div className="grid" style={{ gap: 8 }}>
+                  <ErrorBox error={error} />
+                  <button type="button" className="ghost small" onClick={reload}>Retry</button>
+                </div>
+              ) : timedOut && !roots.length ? (
+                <div className="empty small">
+                  Market groups are taking too long to load. <button type="button" className="ghost small" onClick={() => { setTimedOut(false); reload() }}>Retry</button>
+                </div>
+              ) : roots.length ? roots.map((g) => (
                 <GroupNode key={g.id} group={g} kidsByParent={kidsByParent} value={value} expanded={expanded} onToggle={toggle} onSelect={select} />
-              )) : <div className="empty small">Loading groups…</div>}
+              )) : (
+                <div className="empty small">
+                  {loading ? 'Loading groups…' : 'No market groups available.'} {!loading && <button type="button" className="ghost small" onClick={reload}>Retry</button>}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -104,22 +131,22 @@ function GroupNode({ group, kidsByParent, value, expanded, onToggle, onSelect })
   const hasKids = kids.length > 0
   return (
     <>
-      <div
-        className={`group-row${group.id === value ? ' sel' : ''}`}
-        onMouseDown={() => onSelect(group.id)}
-      >
+      <div className={`group-row${group.id === value ? ' sel' : ''}`}>
         {hasKids ? (
-          <span
+          <button
+            type="button"
             className="group-chevron"
-            role="button"
-            tabIndex={-1}
             aria-label={isOpen ? `Collapse ${group.name}` : `Expand ${group.name}`}
-            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(group.id) }}
+            aria-expanded={isOpen}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onToggle(group.id)}
           >
             {isOpen ? '▾' : '▸'}
-          </span>
+          </button>
         ) : <span className="group-chevron empty" />}
-        <span className="group-name">{group.name}</span>
+        <button type="button" className="group-name-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => onSelect(group.id)}>
+          <span className="group-name">{group.name}</span>
+        </button>
         {hasKids && <span className="group-count">{kids.length}</span>}
       </div>
       {hasKids && isOpen && (

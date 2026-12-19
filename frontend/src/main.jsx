@@ -31,6 +31,11 @@ const ContractDetail = lazy(() => import('./pages/contracts/Detail.jsx'))
 const ContractItems = lazy(() => import('./pages/contracts/Items.jsx'))
 const ContractLiquidity = lazy(() => import('./pages/contracts/Liquidity.jsx'))
 const ContractCouriers = lazy(() => import('./pages/contracts/Couriers.jsx'))
+const IndustryOverview = lazy(() => import('./pages/industry/Overview.jsx'))
+const IndustryCalculator = lazy(() => import('./pages/industry/Calculator.jsx'))
+const IndustryOpportunities = lazy(() => import('./pages/industry/Opportunities.jsx'))
+const IndustryBlueprints = lazy(() => import('./pages/industry/Blueprints.jsx'))
+const IndustryPlans = lazy(() => import('./pages/industry/Plans.jsx'))
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
@@ -66,6 +71,12 @@ createRoot(document.getElementById('root')).render(
           <Route path="contracts/couriers" element={<ContractCouriers />} />
           <Route path="contracts/status" element={<Status />} />
           <Route path="contracts/:id" element={<ContractDetail />} />
+          <Route path="industry" element={<IndustryOverview />} />
+          <Route path="industry/calculator" element={<IndustryCalculator />} />
+          <Route path="industry/calculator/:typeId" element={<IndustryCalculator />} />
+          <Route path="industry/opportunities" element={<IndustryOpportunities />} />
+          <Route path="industry/blueprints" element={<IndustryBlueprints />} />
+          <Route path="industry/plans" element={<IndustryPlans />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

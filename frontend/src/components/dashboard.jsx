@@ -82,7 +82,7 @@ export function Bubble({ layout, editing, state, onState, onChange, onMove, drag
           {collapsed ? (
             <section className="card bubble-collapsed">
               <div className="row spread" style={{ flexWrap: 'nowrap' }}>
-                <h2 className="bubble-collapsed-title" onClick={() => onChange({ collapsed: false })}>{title}</h2>
+                <button type="button" className="bubble-collapsed-title link-plain" onClick={() => onChange({ collapsed: false })} aria-expanded={false}>{title}</button>
                 {tools}
               </div>
             </section>

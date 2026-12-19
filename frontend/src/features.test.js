@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { confidenceBand, formatScore, marketSignal, pctChange, scoreColor, tierMeta } from './features.js'
+import { confidenceBand, formatScore, gapDirection, marketSignal, pctChange, scoreColor, tierColor, tierMeta, TIERS } from './features.js'
 
 test('confidenceBand classifies 65+ as high', () => {
   assert.deepEqual(confidenceBand(65), { level: 'high', label: 'High' })
@@ -26,6 +26,22 @@ test('tierMeta matches the backend score boundaries', () => {
   assert.deepEqual(tierMeta(19.9), { label: 'Stable', color: '#6fbf8f' })
   assert.deepEqual(tierMeta(0), { label: 'Stable', color: '#6fbf8f' })
   assert.deepEqual(tierMeta(100), { label: 'Critical', color: '#e05a5a' })
+})
+
+test('tierMeta accepts tier names as well as scores', () => {
+  for (const name of TIERS) {
+    assert.equal(tierMeta(name).label, name)
+    assert.equal(tierColor(name), tierMeta(name).color)
+  }
+  assert.equal(tierMeta('Critical').color, tierColor(100))
+  assert.equal(tierMeta('bogus').label, 'Stable')
+})
+
+test('gapDirection follows the sign of (region - hub) / hub', () => {
+  assert.equal(gapDirection(12).label, 'Buy hub → sell region')
+  assert.equal(gapDirection(-8).label, 'Buy region → sell hub')
+  assert.equal(gapDirection(0).label, 'No gap')
+  assert.equal(gapDirection(null).label, 'No gap')
 })
 
 test('scoreColor follows tierMeta', () => {

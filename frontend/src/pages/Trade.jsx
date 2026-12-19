@@ -36,7 +36,7 @@ export default function Trade() {
           <RegionSelect label="Buy in" regions={regions} hubs={hubs} value={from} onChange={(v) => v && set('from', v)} />
           <button type="button" className="ghost" style={{ alignSelf: 'flex-end' }} onClick={() => { const p = new URLSearchParams(params); p.set('from', to); p.set('to', from); setParams(p, { replace: true }) }} title="Swap">⇄</button>
           <RegionSelect label="Sell in" regions={regions} hubs={hubs} value={to} onChange={(v) => v && set('to', v)} />
-          <label className="field">Mode<Seg value={mode} onChange={(v) => set('mode', v)} options={[['instant', 'Sell to buy orders'], ['list', 'List sell orders']]} /></label>
+          <div className="field"><span>Mode</span><Seg value={mode} onChange={(v) => set('mode', v)} options={[['instant', 'Sell to buy orders'], ['list', 'List sell orders']]} /></div>
           <label className="field">Sales tax %<input type="number" step="0.01" value={form.tax} onChange={(e) => setForm({ ...form, tax: e.target.value })} /></label>
           {mode === 'list' && <label className="field">Broker %<input type="number" step="0.01" value={form.broker} onChange={(e) => setForm({ ...form, broker: e.target.value })} /></label>}
           <label className="field">Min margin %<input type="number" value={form.min_margin} onChange={(e) => setForm({ ...form, min_margin: e.target.value })} /></label>
@@ -52,7 +52,7 @@ export default function Trade() {
         <Card
           title={`${name(from)} → ${name(to)}${res.data.jumps?.secure != null ? ` · ${res.data.jumps.secure} jumps (safest)${res.data.jumps.shortest !== res.data.jumps.secure ? `, ${res.data.jumps.shortest} shortest` : ''}` : ''}`}
           subtitle={`${res.data.rows.length} opportunities. "Units" assumes about 5% of each order book can be filled; when listing it is also capped by existing destination stock and about a week of known demand. Always check in game, since order books move and region-wide orders may sit far apart.`}
-          actions={<a href={csvUrl('/arbitrage', query)}><button className="ghost">Export CSV</button></a>}
+          actions={<a className="btn-link" href={csvUrl('/arbitrage', query)}>Export CSV</a>}
         >
           <SortTable
             rows={res.data.rows}

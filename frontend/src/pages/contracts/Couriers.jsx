@@ -1,11 +1,13 @@
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CartesianGrid, Cell, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from 'recharts'
-import { api, csvUrl } from '../../api.js'
+import { api } from '../../api.js'
 import { useApi, usePersistentState } from '../../hooks.js'
 import { hoursLeft, isk, num } from '../../format.js'
 import { Card, ErrorBox, Loading, Price, SortTable, Stat } from '../../components/ui.jsx'
 import { ContractName, ContractRegionSelect, Meter, Tags } from '../../components/contracts.jsx'
+import { courierCsv, courierFilter, courierQuery } from '../../contractsLogic.js'
+import { downloadText } from '../../download.js'
 
 const DEFAULTS = { region: 0, maxVolume: 0, maxCollateral: 0, maxJumps: 0, minReward: 0 }
 
@@ -13,11 +15,11 @@ export default function ContractCouriers() {
   const nav = useNavigate()
   const [f, setF] = usePersistentState('contracts.couriers', DEFAULTS)
   const set = (k) => (e) => setF({ ...f, [k]: Number(e.target.value) || 0 })
-  const query = { type: 'courier', region: f.region || undefined, sort: 'profit', limit: 2000 }
-  const res = useApi(() => api.contracts.opportunities(query), [f.region])
-  const rows = useMemo(() => (res.data?.rows ?? []).filter((o) =>
-    (!f.maxVolume || o.volume <= f.maxVolume) && (!f.maxCollateral || o.collateral <= f.maxCollateral * 1e6) &&
-    (!f.maxJumps || (o.jumps != null && o.jumps <= f.maxJumps)) && (!f.minReward || o.reward >= f.minReward * 1e6)), [res.data, f])
+  const query = useMemo(() => courierQuery(f), [f])
+  const res = useApi((signal) => api.contracts.opportunities(query, signal), [JSON.stringify(query)])
+  const rows = useMemo(() => (res.data?.rows ?? []).filter((o) => courierFilter(o, f)), [res.data, f])
+  const loaded = res.data?.rows?.length ?? 0
+  const total = res.data?.total ?? 0
   const plot = rows.filter((o) => o.isk_per_jump > 0 && o.volume > 0)
 
   return (
@@ -27,7 +29,7 @@ export default function ContractCouriers() {
           <h1>Courier contracts</h1>
           <p>Public courier contracts with their high-sec route length (ESI /route, “secure”), reward per jump and per m³, and the reward-to-collateral ratio. Routes from or to player structures can&apos;t be resolved without login and show no jump count.</p>
         </div>
-        <a href={csvUrl('/contracts/opportunities', query)} download><button type="button">Export CSV</button></a>
+        <button type="button" disabled={!rows.length} onClick={() => downloadText('courier-opportunities.csv', courierCsv(rows))}>Export CSV</button>
       </div>
       <Card>
         <div className="controls" style={{ alignItems: 'flex-end' }}>
@@ -40,6 +42,11 @@ export default function ContractCouriers() {
         </div>
       </Card>
       <ErrorBox error={res.error} />
+      {total > loaded && (
+        <div className="notice" role="status">
+          The API returns at most 2,000 courier contracts per query; {num(loaded)} of {num(total)} matching contracts are loaded and filters apply to those rows. CSV exports the {num(rows.length)} filtered rows currently loaded.
+        </div>
+      )}
       <div className="grid grid-4">
         <Stat label="Courier contracts" value={num(rows.length)} sub={`of ${num(res.data?.total)} in scanned regions`} />
         <Stat label="Total rewards" value={isk(rows.reduce((s, o) => s + o.reward, 0))} sub={`collateral ${isk(rows.reduce((s, o) => s + o.collateral, 0))}`} />

@@ -23,7 +23,7 @@ import (
 
 func main() {
 	printSchema := flag.String("print-schema", "", "print the SQL schema for a dialect (sqlite|postgres) and exit")
-	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill) and exit")
+	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill|sde|industry) and exit")
 	flag.Parse()
 
 	if *printSchema != "" {
@@ -59,6 +59,14 @@ func main() {
 	if !cfg.DisableZkill {
 		zkill = ingestion.NewZkillClient(cfg.ZkillBaseURL, cfg.UserAgent, cfg.ZkillRate)
 	}
+	var sde *ingestion.SDEImporter
+	if !cfg.DisableSDE {
+		source := cfg.SDEURL
+		if cfg.SDEDir != "" {
+			source = cfg.SDEDir
+		}
+		sde = ingestion.NewSDEImporter(db, source, cfg.SDECache, cfg.UserAgent)
+	}
 	worker := ingestion.NewWorker(ing, db, ingestion.Options{
 		StaticInterval:   cfg.StaticInterval,
 		SnapshotInterval: cfg.SnapshotInterval,
@@ -77,6 +85,7 @@ func main() {
 		MER:          mer,
 		Zkill:        zkill,
 		ZkillLimit:   cfg.ZkillLimit,
+		SDE:          sde,
 	})
 
 	if *runOnce != "" {
@@ -121,9 +130,18 @@ func main() {
 
 	<-ctx.Done()
 	log.Printf("shutting down…")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := srv.Shutdown(httpCtx); err != nil {
+		log.Printf("http shutdown: %v", err)
+	}
+	cancelHTTP()
+	if w != nil {
+		workerCtx, cancelWorker := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := w.Shutdown(workerCtx); err != nil {
+			log.Printf("worker shutdown: %v", err)
+		}
+		cancelWorker()
+	}
 }
 
 // contractInterval is 0 (scanner off) when EDEN_NO_CONTRACTS is set.

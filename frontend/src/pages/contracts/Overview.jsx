@@ -7,16 +7,17 @@ import { ago, divergeColor, isk, num, SERIES, ttl } from '../../format.js'
 import { Card, ChartTooltip, Delta, ErrorBox, Legend, Loading, Seg, SortTable, Stat } from '../../components/ui.jsx'
 import { ContractRegionSelect, OpportunityTable, ParamsBar } from '../../components/contracts.jsx'
 import { apiParams, useContractConfig, useContractParams } from '../../contracts.js'
+import { overviewCategoryRows, overviewIsEmpty } from '../../contractsLogic.js'
 
 export default function ContractOverview() {
   const [params, setParams] = useContractParams()
   const [region, setRegion] = usePersistentState('contracts.overview.region', 0)
   const cfg = useContractConfig()
-  const ov = useApi(() => api.contracts.overview({ ...apiParams(params), region: region || undefined }), [params.mode, params.tax, params.broker, region], { pollMs: 120000 })
+  const ov = useApi((signal) => api.contracts.overview({ ...apiParams(params), region: region || undefined }, signal), [params.mode, params.tax, params.broker, region], { pollMs: 120000 })
   const index = useApi(() => api.contracts.index({ days: 90 }), [])
   const d = ov.data
   const t = d?.totals
-  const empty = d && !d.totals.active
+  const empty = overviewIsEmpty(d)
 
   return (
     <>
@@ -52,21 +53,21 @@ export default function ContractOverview() {
 
       {ov.loading && !d ? <Loading /> : d && !empty && (
         <>
-          <RegionIndexCard regions={d.regions} />
+          <RegionIndexCard regions={d.regions ?? []} />
           <div className="grid grid-2">
             <IndexHistory data={index.data} field="price_index" title="Contract price index over time" subtitle="Daily asking-price index per region (100 = Jita value). Recorded after every scan." reference={100} />
             <IndexHistory data={index.data} field="liquid_index" title="Liquidity index over time" subtitle="Share of contract value that could be sold at Jita within 7 days, %." unit="%" />
           </div>
           <div className="grid grid-2">
-            <DistributionCard title="Margin distribution" subtitle={`Contracts by net margin after fees (${params.mode === 'list' ? 'listing at Jita' : 'dumping into buy orders'}).`} rows={d.margin_distribution} color={(b) => (b.label.startsWith('<') || b.label.startsWith('-') ? 'var(--bad)' : 'var(--series-1)')} />
-            <DistributionCard title="Time to liquidate" subtitle="Contracts by days to sell all their items at Jita (valued contracts with trade history)." rows={d.ttl_distribution} color={() => 'var(--series-1)'} />
+            <DistributionCard storageKey="contracts.overview.by.margin" title="Margin distribution" subtitle={`Contracts by net margin after fees (${params.mode === 'list' ? 'listing at Jita' : 'dumping into buy orders'}).`} rows={d.margin_distribution ?? []} color={(b) => (b.label.startsWith('<') || b.label.startsWith('-') ? 'var(--bad)' : 'var(--series-1)')} />
+            <DistributionCard storageKey="contracts.overview.by.ttl" title="Time to liquidate" subtitle="Contracts by days to sell all their items at Jita (valued contracts with trade history)." rows={d.ttl_distribution ?? []} color={() => 'var(--series-1)'} />
           </div>
           <div className="grid grid-2">
-            <RiskReward points={d.risk_reward} />
-            <CategoryCard rows={d.categories} />
+            <RiskReward points={d.risk_reward ?? []} />
+            <CategoryCard rows={d.categories ?? []} />
           </div>
           <Card title="Top opportunities" subtitle="Best-scored profitable item contracts: risk under 50, most value backed by Jita trade history, and sellable within six months." actions={<Link to="/contracts/opportunities">All opportunities →</Link>}>
-            <OpportunityTable rows={d.top} compact pageSize={12} />
+            <OpportunityTable rows={d.top ?? []} compact pageSize={12} />
           </Card>
         </>
       )}
@@ -152,28 +153,31 @@ function IndexHistory({ data, field, title, subtitle, reference, unit = '' }) {
   )
 }
 
-function DistributionCard({ title, subtitle, rows, color }) {
-  const [by, setBy] = usePersistentState('contracts.overview.by', 'count')
+function DistributionCard({ title, subtitle, rows, color, storageKey }) {
+  const [by, setBy] = usePersistentState(storageKey, 'count')
+  const data = Array.isArray(rows) ? rows : []
   return (
     <Card title={title} subtitle={subtitle} actions={<Seg value={by} onChange={setBy} options={[['count', 'Contracts'], ['value', 'ISK value']]} />}>
-      <ResponsiveContainer width="100%" height={240}>
-        <BarChart data={rows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis dataKey="label" stroke="var(--text-muted)" fontSize={11} interval={0} />
-          <YAxis stroke="var(--text-muted)" fontSize={11} width={52} tickFormatter={(v) => (by === 'value' ? isk(v, 0) : num(v))} />
-          <Tooltip cursor={{ fill: 'rgba(255,255,255,0.04)' }} content={<ChartTooltip valueFormat={by === 'value' ? (v) => `${isk(v)} ISK` : num} />} />
-          <Bar dataKey={by} name={by === 'value' ? 'Jita value' : 'Contracts'} radius={[4, 4, 0, 0]} isAnimationActive={false}>
-            {rows.map((b, i) => <Cell key={b.label} fill={color(b, i)} />)}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
+      {data.length ? (
+        <ResponsiveContainer width="100%" height={240}>
+          <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+            <CartesianGrid stroke="var(--border)" vertical={false} />
+            <XAxis dataKey="label" stroke="var(--text-muted)" fontSize={11} interval={0} />
+            <YAxis stroke="var(--text-muted)" fontSize={11} width={52} tickFormatter={(v) => (by === 'value' ? isk(v, 0) : num(v))} />
+            <Tooltip cursor={{ fill: 'rgba(255,255,255,0.04)' }} content={<ChartTooltip valueFormat={by === 'value' ? (v) => `${isk(v)} ISK` : num} />} />
+            <Bar dataKey={by} name={by === 'value' ? 'Jita value' : 'Contracts'} radius={[4, 4, 0, 0]} isAnimationActive={false}>
+              {data.map((b, i) => <Cell key={b.label} fill={color(b, i)} />)}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      ) : <div className="empty">No contracts to distribute yet.</div>}
     </Card>
   )
 }
 
 function RiskReward({ points }) {
   const nav = useNavigate()
-  const data = points.map((p) => ({ ...p, y: Math.max(p.net_profit, 1) }))
+  const data = (Array.isArray(points) ? points : []).map((p) => ({ ...p, y: Math.max(p.net_profit, 1) }))
   return (
     <Card title="Risk vs reward" subtitle="Profitable item contracts: risk score (x) against net profit (y, log scale). Bubble size is the opportunity score. Click a bubble to open it.">
       {data.length ? (
@@ -206,7 +210,7 @@ function RiskReward({ points }) {
 }
 
 function CategoryCard({ rows }) {
-  const data = rows.filter((r) => r.price_index).slice(0, 12)
+  const data = overviewCategoryRows(rows, 12)
   return (
     <Card title="Price index by category" subtitle="Contract price index by the main item's market category (100 = Jita value; lower = contracts are cheaper than the market).">
       {data.length ? (

@@ -14,11 +14,13 @@ const JITA = 60003760
 
 export default function Watchlist() {
   const mine = useWatchlist()
-  const ids = mine.map((w) => w.type_id)
+  const allIds = mine.map((w) => w.type_id)
+  const ids = allIds.slice(0, watchlist.max)
+  const overCap = allIds.length > ids.length
   const key = ids.join(',')
   const [basketSource, setBasketSource] = usePersistentState('basket.source', 'server')
-  const prices = useApi(() => (ids.length ? api.prices({ types: ids.slice(0, 200), regions: [JITA] }) : Promise.resolve([])), [key])
-  const myIndex = useApi(() => (ids.length ? api.index({ months: 3, types: ids.slice(0, 200) }) : Promise.resolve(null)), [key])
+  const prices = useApi((signal) => (ids.length ? api.prices({ types: ids, regions: [JITA] }, signal) : Promise.resolve([])), [key])
+  const myIndex = useApi((signal) => (ids.length ? api.index({ months: 3, types: ids }, signal) : Promise.resolve(null)), [key])
   const server = useApi(() => api.tracked(), [])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
@@ -37,7 +39,7 @@ export default function Watchlist() {
       const added = watchlist.add(res.types)
       toast(`Added ${added} item${added === 1 ? '' : 's'}${res.unknown.length ? `; ${res.unknown.length} not recognised` : ''}`)
       setWarn(res.unknown.length ? `Not recognised: ${res.unknown.slice(0, 15).join(', ')}${res.unknown.length > 15 ? '…' : ''}` : null)
-    } finally { setBusy(false) }
+    } catch (e) { setErr(e) } finally { setBusy(false) }
   }
 
   return (
@@ -45,7 +47,7 @@ export default function Watchlist() {
       <div className="page-head">
         <div>
           <h1>Watchlist</h1>
-          <p>Your watchlist is stored only in this browser. It is never uploaded to the server. Import a CSV to evaluate your own basket against the Jita basket and the Eden Index. Use it as the dashboard basket instead of the site-wide one.</p>
+          <p>Your watchlist is stored only in this browser. Only the watched item type IDs are sent to the Eden Index server in public price and index lookups; no account, name or personal data is uploaded. Import a CSV to evaluate your own basket against the Jita basket and the Eden Index. Use it as the dashboard basket instead of the site-wide one.</p>
         </div>
       </div>
 
@@ -70,8 +72,13 @@ export default function Watchlist() {
           </div>
         </div>
       </Card>
-      <ErrorBox error={err ?? prices.error} />
+      <ErrorBox error={err ?? prices.error ?? myIndex.error} />
       {warn && <div className="notice">{warn}</div>}
+      {overCap && (
+        <div className="notice" role="status">
+          Only the first {watchlist.max} of {allIds.length} watched items are priced and evaluated, because the price and index APIs accept at most {watchlist.max} type IDs per request. Remove items to stay within the limit.
+        </div>
+      )}
 
       <Card title={`${mine.length} watched items`} subtitle="Live prices at Jita 4-4.">
         {prices.loading && !prices.data ? <Loading /> : (
@@ -94,6 +101,7 @@ export default function Watchlist() {
       </Card>
 
       <Card title={`Site basket · ${server.data?.length ?? 0} items`} subtitle="The site-wide basket behind the Eden Index. Its items get full trade history refreshed in every region on every history cycle. Only the site admin can change it.">
+        <ErrorBox error={server.error} />
         {server.loading && !server.data ? <Loading /> : (
           <SortTable
             rows={server.data ?? []}

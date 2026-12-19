@@ -11,7 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"eden-index/internal/textutil"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // postgres driver ("pgx")
 	_ "modernc.org/sqlite"             // pure-Go sqlite driver ("sqlite")
@@ -70,6 +71,9 @@ func (d *Database) Close() error { return d.DB.Close() }
 // Driver returns "sqlite" or "postgres".
 func (d *Database) Driver() string { return d.driver }
 
+// Ping verifies that the database is reachable.
+func (d *Database) Ping(ctx context.Context) error { return d.DB.PingContext(ctx) }
+
 // rebind converts '?' placeholders into '$n' for PostgreSQL.
 func (d *Database) rebind(q string) string {
 	if d.driver != "postgres" {
@@ -108,7 +112,7 @@ func SchemaSQL(driver string) string {
 	if driver == "postgres" {
 		autoID = "BIGSERIAL PRIMARY KEY"
 	}
-	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL(), "{{AUTOID}}", autoID)
+	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL()+industrySchemaSQL, "{{AUTOID}}", autoID)
 }
 
 // Dates are stored as ISO-8601 TEXT ('YYYY-MM-DD', timestamps in RFC3339) so
@@ -299,16 +303,9 @@ func (d *Database) migrate(ctx context.Context) error {
 }
 
 // TruncateUTF8 cuts s to at most n bytes without splitting a UTF-8 character
-// (PostgreSQL rejects invalid UTF-8).
-func TruncateUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
+// (PostgreSQL rejects invalid UTF-8). It delegates to the shared helper and is
+// kept as a service-level export for callers in the API package.
+func TruncateUTF8(s string, n int) string { return textutil.TruncateBytes(s, n) }
 
 func nowStr() string { return time.Now().UTC().Format(time.RFC3339) }
 
@@ -900,11 +897,39 @@ func (d *Database) SnapshotSeries(ctx context.Context, typeID int, regionIDs []i
 
 func (d *Database) PruneSnapshots(ctx context.Context, keepDays int) (int64, error) {
 	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays).Format("2006-01-02")
+	months, err := d.monthsBefore(ctx, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	// Roll up any month whose daily snapshots are about to be pruned so the
+	// monthly history survives even if the scheduled rollup missed it.
+	if len(months) > 0 {
+		if _, err := d.RollupSnapshots(ctx, months); err != nil {
+			return 0, fmt.Errorf("rollup before prune: %w", err)
+		}
+	}
 	res, err := d.exec(ctx, `DELETE FROM market_snapshots WHERE day < ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+func (d *Database) monthsBefore(ctx context.Context, cutoff string) ([]string, error) {
+	rows, err := d.query(ctx, `SELECT DISTINCT substr(day,1,7) FROM market_snapshots WHERE day < ? ORDER BY 1`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var months []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		months = append(months, m)
+	}
+	return months, rows.Err()
 }
 
 // ---------------------------------------------------------------------------
@@ -970,19 +995,31 @@ func MarkOutliers(rows []HistoryRow) {
 }
 
 // ReplaceHistory replaces stored history of (region, type) with fresh rows and
-// records the fetch time.
+// records the fetch time. An empty row set means the upstream reported no
+// history (empty body or 404): stale rows for that pair are cleared and
+// history_status is refreshed so the old series is not served as current.
 func (d *Database) ReplaceHistory(ctx context.Context, regionID, typeID int, rows []HistoryRow) error {
 	tx, err := d.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if len(rows) > 0 {
-		// ESI returns ~13 months; keep older rows we already have.
-		if _, err := tx.ExecContext(ctx, d.rebind(`DELETE FROM market_history WHERE region_id=? AND type_id=? AND day>=?`),
-			regionID, typeID, rows[0].Day); err != nil {
+	if len(rows) == 0 {
+		if _, err := tx.ExecContext(ctx, d.rebind(`DELETE FROM market_history WHERE region_id=? AND type_id=?`),
+			regionID, typeID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, d.rebind(`INSERT INTO history_status (region_id, type_id, fetched_at, row_count) VALUES (?,?,?,?)
+			ON CONFLICT (region_id, type_id) DO UPDATE SET fetched_at=excluded.fetched_at, row_count=excluded.row_count`),
+			regionID, typeID, nowStr(), 0); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	// ESI returns ~13 months; keep older rows we already have.
+	if _, err := tx.ExecContext(ctx, d.rebind(`DELETE FROM market_history WHERE region_id=? AND type_id=? AND day>=?`),
+		regionID, typeID, rows[0].Day); err != nil {
+		return err
 	}
 	const cols = 9
 	const batch = 400
@@ -1011,7 +1048,56 @@ func (d *Database) ReplaceHistory(ctx context.Context, regionID, typeID int, row
 		regionID, typeID, nowStr(), len(rows)); err != nil {
 		return err
 	}
+	if err := d.recomputePairOutliers(ctx, tx, regionID, typeID); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// recomputePairOutliers recalculates outlier flags across the retained series
+// of one (region, type) pair after a refresh.
+func (d *Database) recomputePairOutliers(ctx context.Context, tx *sql.Tx, regionID, typeID int) error {
+	rows, err := tx.QueryContext(ctx, d.rebind(`SELECT day, average, volume, outlier FROM market_history WHERE region_id=? AND type_id=? ORDER BY day`),
+		regionID, typeID)
+	if err != nil {
+		return err
+	}
+	var series []HistoryRow
+	old := map[string]bool{}
+	for rows.Next() {
+		var h HistoryRow
+		var out int
+		if err := rows.Scan(&h.Day, &h.Average, &h.Volume, &out); err != nil {
+			rows.Close()
+			return err
+		}
+		h.Outlier = out != 0
+		old[h.Day] = h.Outlier
+		series = append(series, h)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(series) == 0 {
+		return nil
+	}
+	MarkOutliers(series)
+	for _, h := range series {
+		if h.Outlier == old[h.Day] {
+			continue
+		}
+		out := 0
+		if h.Outlier {
+			out = 1
+		}
+		if _, err := tx.ExecContext(ctx, d.rebind(`UPDATE market_history SET outlier=? WHERE region_id=? AND type_id=? AND day=?`),
+			out, regionID, typeID, h.Day); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HistoryFetchedAt returns region_id -> fetched time for a type.
@@ -1305,6 +1391,19 @@ func (d *Database) FinishRun(ctx context.Context, id int64, status string, items
 func (d *Database) UpdateRunProgress(ctx context.Context, id int64, items, errs int, msg string) error {
 	_, err := d.exec(ctx, `UPDATE job_runs SET items=?, errors=?, message=? WHERE id=?`, items, errs, msg, id)
 	return err
+}
+
+// AbortRuns marks the given still-running job runs as aborted (used during
+// graceful shutdown when a worker does not finish within the drain timeout).
+func (d *Database) AbortRuns(ctx context.Context, ids []int64, msg string) error {
+	for _, id := range ids {
+		if _, err := d.exec(ctx, `UPDATE job_runs SET status='aborted', finished_at=?,
+			message=CASE WHEN COALESCE(message,'')='' THEN ? ELSE message END
+			WHERE id=? AND status='running'`, nowStr(), textutil.TruncateBytes(msg, 300), id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func scanRuns(rows *sql.Rows) ([]JobRun, error) {
@@ -1602,6 +1701,55 @@ type SnapshotMonth struct {
 	BuyMax     *float64 `json:"buy_max"`
 	SellVolume *float64 `json:"sell_volume"`
 	Days       int      `json:"days"`
+}
+
+// SnapshotMonths returns every month present in the daily snapshots table.
+func (d *Database) SnapshotMonths(ctx context.Context) ([]string, error) {
+	rows, err := d.query(ctx, `SELECT DISTINCT substr(day,1,7) FROM market_snapshots ORDER BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var months []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		months = append(months, m)
+	}
+	return months, rows.Err()
+}
+
+// MissingRollupMonths returns months that have daily snapshot data but no
+// snapshot_monthly row yet.
+func (d *Database) MissingRollupMonths(ctx context.Context) ([]string, error) {
+	rows, err := d.query(ctx, `SELECT DISTINCT substr(s.day,1,7) FROM market_snapshots s
+		WHERE NOT EXISTS (SELECT 1 FROM snapshot_monthly m WHERE m.month = substr(s.day,1,7))
+		ORDER BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var months []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		months = append(months, m)
+	}
+	return months, rows.Err()
+}
+
+// BackfillRollups reconciles missing monthly rollups for months that still
+// have daily snapshot data. Returns rows written.
+func (d *Database) BackfillRollups(ctx context.Context) (int64, error) {
+	months, err := d.MissingRollupMonths(ctx)
+	if err != nil || len(months) == 0 {
+		return 0, err
+	}
+	return d.RollupSnapshots(ctx, months)
 }
 
 // RollupSnapshots recomputes snapshot_monthly for the given months from the

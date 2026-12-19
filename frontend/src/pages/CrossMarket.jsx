@@ -4,7 +4,7 @@ import { useApi, useHubs, useRegions } from '../hooks.js'
 import { isk, num } from '../format.js'
 import TypeSearch from '../components/TypeSearch.jsx'
 import { Card, Delta, ErrorBox, Loading, Price, RegionSelect, SortTable, Stat, TypeLink } from '../components/ui.jsx'
-import { confidenceBand, marketSignal } from '../features.js'
+import { confidenceBand, gapDirection, marketSignal } from '../features.js'
 
 function median(values) {
   if (!values.length) return 0
@@ -33,11 +33,17 @@ export default function CrossMarket() {
   const [hubId, setHubId] = useState(60003760)
   const [minGap, setMinGap] = useState(2)
   const [limit, setLimit] = useState(25)
+  const [direction, setDirection] = useState('hub_to_region')
   const [typeId, setTypeId] = useState(null)
 
+  const setInt = (setter, min, max) => (e) => {
+    const v = e.target.valueAsNumber
+    if (Number.isFinite(v)) setter(Math.max(min, Math.min(max, Math.round(v))))
+  }
+
   const data = useApi(
-    () => (regionId ? api.crossMarketGaps({ regionId, hubId, minGap, limit, sinceDays: 2 }) : Promise.resolve(null)),
-    [regionId, hubId, minGap, limit],
+    (signal) => (regionId ? api.crossMarketGaps({ regionId, hubId, minGap, limit, sinceDays: 2, direction }, signal) : Promise.resolve(null)),
+    [regionId, hubId, minGap, limit, direction],
   )
   const detail = useApi(
     () => (typeId && regionId ? api.crossMarketGap({ typeId, regionId, hubId }) : Promise.resolve(null)),
@@ -65,21 +71,28 @@ export default function CrossMarket() {
         <div>
           <h1>Cross-market gaps</h1>
           <p>
-            Compare the sell book in a region against a trade hub station. A positive gap means the item is cheaper in the region, so buy the hub and sell the region; the gap is shown before fees and must beat about 3.4% sales tax plus 1.5% broker fee to be worth hauling.
+            Compare the sell book in a region against a trade hub station. The gap is (region sell price − hub sell price) ÷ hub sell price × 100. A positive gap means the region is more expensive than the hub, so buy at the hub and sell in the region; a negative gap is the reverse. The gap is before fees; profit per unit is after about 3.4% sales tax plus 1.5% broker fee (when listing) and excludes hauling.
           </p>
         </div>
       </div>
 
       <Card>
         <form className="controls" onSubmit={(e) => e.preventDefault()}>
-          <RegionSelect label="Sell region" regions={regions} value={regionId} onChange={(v) => setRegionId(v ?? regions[0]?.region_id ?? null)} />
+          <RegionSelect label="Region" regions={regions} value={regionId} onChange={(v) => setRegionId(v ?? regions[0]?.region_id ?? null)} />
           <label className="field">Hub
             <select value={hubId} onChange={(e) => setHubId(Number(e.target.value))}>
               {hubs.map((h) => <option key={h.station_id} value={h.station_id}>{h.short}</option>)}
             </select>
           </label>
-          <label className="field">Min gap %<input type="number" min="0" step="0.1" value={minGap} onChange={(e) => setMinGap(e.target.valueAsNumber)} /></label>
-          <label className="field">Limit<input type="number" min="1" max="100" step="1" value={limit} onChange={(e) => setLimit(e.target.valueAsNumber)} /></label>
+          <label className="field" title="Whole percentage points, 0-100">Min gap % (integer)<input type="number" min="0" max="100" step="1" value={minGap} onChange={setInt(setMinGap, 0, 100)} /></label>
+          <label className="field" title="Whole number, 1-100">Limit<input type="number" min="1" max="100" step="1" value={limit} onChange={setInt(setLimit, 1, 100)} /></label>
+          <label className="field">Direction
+            <select value={direction} onChange={(e) => setDirection(e.target.value)}>
+              <option value="hub_to_region">Buy hub → sell region</option>
+              <option value="region_to_hub">Buy region → sell hub</option>
+              <option value="both">Both directions</option>
+            </select>
+          </label>
           <TypeSearch onSelect={(t) => setTypeId(t.type_id)} placeholder="Check one item…" />
         </form>
       </Card>
@@ -97,7 +110,7 @@ export default function CrossMarket() {
           {data.data && (
             <Card
               title={`Strongest gaps · ${regions.find((r) => r.region_id === data.data.region_id)?.name ?? data.data.region_id} vs ${hubs.find((h) => h.station_id === hubId)?.short ?? hubId}`}
-              subtitle={`${data.data.count} gaps at or above ${data.data.min_gap_pct}% from the last 2 days. Order books move daily; these are snapshot-based and include fees, but not haul cost.`}
+              subtitle={`${data.data.count} gaps at or above ${data.data.min_gap_pct}% (${direction === 'hub_to_region' ? 'hub → region' : direction === 'region_to_hub' ? 'region → hub' : 'both directions'}) from the last 2 days. Order books move daily; the gap is before fees, profit/unit is after fees, haul cost excluded.`}
             >
               <SortTable
                 rows={rows}
@@ -111,6 +124,7 @@ export default function CrossMarket() {
                   { key: 'region_price', label: 'Region price', num: true, render: (r) => <Price value={r.region_price} /> },
                   { key: 'hub_price', label: 'Hub price', num: true, render: (r) => <Price value={r.hub_price} /> },
                   { key: 'gap_pct', label: 'Gap', num: true, render: (r) => <Delta value={r.gap_pct} goodUp /> },
+                  { key: 'direction', label: 'Direction', sortable: false, render: (r) => { const direction = gapDirection(r.gap_pct); return <span className={`signal ${direction.cls}`}>{direction.label}</span> } },
                   { key: 'confidence', label: 'Confidence', num: true, render: (r) => <Confidence value={r.confidence} /> },
                   { key: 'profit_unit', label: 'Profit/unit', num: true, render: (r) => isk(r.profit_unit) },
                   { key: 'region_volume', label: 'Region volume', num: true, render: (r) => num(r.region_volume) },
@@ -123,7 +137,7 @@ export default function CrossMarket() {
           {typeId && detail.data && (
             <Card
               title={<TypeLink id={typeId} name={name(typeId)} size={36} />}
-              subtitle={`${detail.data.region.name} vs ${detail.data.hub.short} · snapshot ${detail.data.gap.snapshot_day} · fees included, haul cost not`}
+              subtitle={`${detail.data.region.name} vs ${detail.data.hub.short} · snapshot ${detail.data.gap.snapshot_day} · gap before fees; profit after fees; haul cost excluded`}
             >
               <div className="detail-grid">
                 <div>
@@ -137,6 +151,10 @@ export default function CrossMarket() {
                 <div>
                   <div className="stat-label">Gap</div>
                   <div className="stat-value"><Delta value={detail.data.gap.gap_pct} goodUp /></div>
+                </div>
+                <div>
+                  <div className="stat-label">Direction</div>
+                  <div className={`signal ${gapDirection(detail.data.gap.gap_pct).cls}`}>{gapDirection(detail.data.gap.gap_pct).label}</div>
                 </div>
                 <div>
                   <div className="stat-label">Profit/unit</div>
@@ -171,7 +189,7 @@ export default function CrossMarket() {
         </>
       )}
       <div className="small muted" style={{ margin: '-8px 2px 0' }}>
-        Snapshot-based comparison of the two order books; it includes sales tax and broker fee but not the cost of hauling, time, or contract income. Check live prices before buying.
+        Snapshot-based comparison of the two order books. The gap excludes fees and hauling; profit/unit includes sales tax and broker fee but not hauling, time, or contract income. Check live prices before buying.
       </div>
     </>
   )

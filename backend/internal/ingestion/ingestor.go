@@ -10,9 +10,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"eden-index/internal/service"
+	"eden-index/internal/textutil"
 )
 
 // Ingestor implements the data collection jobs against ESI.
@@ -163,7 +163,7 @@ func (i *Ingestor) RunStatic(ctx context.Context, rep JobReporter) error {
 		}
 		desc := r.Description
 		if len(desc) > 2000 {
-			desc = truncateUTF8(desc, 2000)
+			desc = textutil.TruncateBytes(desc, 2000)
 		}
 		name := r.Name
 		if id == service.PlexRegion {
@@ -535,6 +535,15 @@ func (i *Ingestor) FetchHistory(ctx context.Context, regionID, typeID int) (int,
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return 0, err
 	}
+	// An empty body or a 404 means the upstream has no history for this pair.
+	// Clear any previously stored series so stale rows are not served as fresh,
+	// and refresh history_status so schedulers don't repeatedly retry it.
+	if errors.Is(err, ErrNotFound) || len(rows) == 0 {
+		if err := i.DB.ReplaceHistory(ctx, regionID, typeID, nil); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
 	hist := make([]service.HistoryRow, 0, len(rows))
 	for _, r := range rows {
 		hist = append(hist, service.HistoryRow{Day: r.Date, Average: r.Average, Highest: r.Highest, Lowest: r.Lowest,
@@ -625,23 +634,11 @@ func (i *Ingestor) SeedTracked(ctx context.Context) error {
 	return i.EnsurePlexMarket(ctx)
 }
 
-// truncateUTF8 cuts s to at most n bytes without splitting a UTF-8 sequence
-// (PostgreSQL rejects invalid UTF-8).
-func truncateUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
+// truncateUTF8 cuts s to at most n bytes without splitting a UTF-8 sequence.
+// It is a thin alias for the shared textutil helper kept for package callers.
+func truncateUTF8(s string, n int) string { return textutil.TruncateBytes(s, n) }
 
 // trimMsg shortens error strings for storage.
 func trimMsg(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 300 {
-		return truncateUTF8(s, 300) + "…"
-	}
-	return s
+	return textutil.TruncateWithEllipsis(strings.TrimSpace(s), 300)
 }

@@ -14,9 +14,9 @@ export function ParamsBar({ params, onChange }) {
   }
   return (
     <div className="params-bar">
-      <label className="field">Sell items by
+      <div className="field"><span>Sell items by</span>
         <Seg value={params.mode} onChange={(mode) => onChange({ ...params, mode })} options={[['list', 'Listing at Jita'], ['instant', 'Dumping to buy orders']]} />
-      </label>
+      </div>
       <label className="field" title="Sales tax charged on every market sale">Sales tax %
         <input type="number" step="0.01" min="0" max="100" value={params.tax} onChange={set('tax')} />
       </label>
@@ -112,7 +112,7 @@ export function ContractName({ o }) {
 
 
 // opportunityColumns are the columns of item/auction opportunity tables.
-function opportunityColumns({ compact = false } = {}) {
+function opportunityColumns({ compact = false, serverSortMap = null } = {}) {
   const cols = [
     { key: 'name', label: 'Contract', value: (o) => o.top_type_name ?? '', render: (o) => <ContractName o={o} />, className: 'name' },
     { key: 'region_name', label: 'Region' },
@@ -124,17 +124,19 @@ function opportunityColumns({ compact = false } = {}) {
     { key: 'ttl_days', label: 'Time to sell', num: true, title: 'Days to sell everything at Jita (slowest material item)', render: (o) => ttl(o.ttl_days) },
     { key: 'profit_1sigma', label: 'Profit @1σ', num: true, title: 'Net profit after a one-sigma adverse price move while liquidating', render: (o) => isk(o.profit_1sigma) },
     { key: 'risk', label: 'Risk', num: true, render: (o) => <Meter value={o.risk} invert title={o.warnings?.join('\n')} /> },
-    { key: 'score', label: 'Score', num: true, render: (o) => <b style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{o.score.toFixed(0)}</b> },
+    { key: 'score', label: 'Score', num: true, render: (o) => <b style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{Number(o.score).toFixed(0)}</b> },
     { key: 'hours_left', label: 'Expires', num: true, render: (o) => hoursLeft(o.hours_left) },
     { key: 'tags', label: 'Tags', sortable: false, render: (o) => <Tags tags={o.tags} max={compact ? 2 : 4} /> },
   ]
-  return compact ? cols.filter((c) => !['type', 'profit_1sigma', 'hours_left'].includes(c.key)) : cols
+  const filtered = compact ? cols.filter((c) => !['type', 'profit_1sigma', 'hours_left'].includes(c.key)) : cols
+  return serverSortMap ? filtered.map((c) => ({ ...c, sortable: Boolean(serverSortMap[c.key]) })) : filtered
 }
 
-export function OpportunityTable({ rows, compact, pageSize = 50, initialSort = 'score' }) {
+export function OpportunityTable({ rows, compact, pageSize = 50, initialSort = 'score', sortKey, sortDir, onSortChange, serverSortMap }) {
   return (
-    <SortTable rows={rows} rowKey={(o) => o.contract_id} initialSort={initialSort} pageSize={pageSize}
-      columns={opportunityColumns({ compact })} filterKey={(o) => `${o.top_type_name} ${o.title} ${o.region_name}`}
+    <SortTable rows={rows ?? []} rowKey={(o) => o.contract_id} initialSort={initialSort} pageSize={pageSize}
+      sortKey={sortKey} sortDir={sortDir} onSortChange={onSortChange} disableLocalSort={Boolean(serverSortMap)}
+      columns={opportunityColumns({ compact, serverSortMap })} filterKey={(o) => `${o.top_type_name} ${o.title} ${o.region_name}`}
       filterPlaceholder="Filter by item, title or region…" empty="No contracts match these filters." />
   )
 }

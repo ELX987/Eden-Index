@@ -1,7 +1,5 @@
 // Contract-mode hooks and helpers (components live in components/contracts.jsx).
-import { useEffect, useState } from 'react'
-import { api } from './api.js'
-import { usePersistentState } from './hooks.js'
+import { useContractConfigState as useContractConfigStateHook, usePersistentState } from './hooks.js'
 
 // useContractParams keeps the trading assumptions (sell mode, tax, broker fee)
 // for every contract page.
@@ -10,14 +8,12 @@ export function useContractParams() {
   return [p, setP]
 }
 
-let configPromise = null
+export function useContractConfigState() {
+  return useContractConfigStateHook()
+}
+
 export function useContractConfig() {
-  const [cfg, setCfg] = useState(null)
-  useEffect(() => {
-    configPromise ??= api.contracts.config().catch((e) => { configPromise = null; throw e })
-    configPromise.then(setCfg).catch(() => {})
-  }, [])
-  return cfg
+  return useContractConfigStateHook().data
 }
 
 export function short(name) {

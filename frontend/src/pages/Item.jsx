@@ -8,6 +8,7 @@ import { movingAverage, weekdayProfile } from '../stats.js'
 import { Card, ChartTooltip, Delta, ErrorBox, Legend, Loading, Price, Seg, SortTable, SpacePill, Stat } from '../components/ui.jsx'
 import { toast } from '../toast.js'
 import { useWatchlist, watchlist } from '../local.js'
+import IndustryBuildCard from '../components/IndustryBuildCard.jsx'
 
 export default function Item() {
   const id = Number(useParams().id)
@@ -16,11 +17,13 @@ export default function Item() {
   const pending = cmp.data?.history_pending ?? 0
 
   // While history is being fetched in the background, poll for updates.
+  const cmpData = cmp.data
+  const cmpReload = cmp.reload
   useEffect(() => {
     if (!pending) return
-    const t = setTimeout(cmp.reload, 4000)
+    const t = setTimeout(() => { if (!document.hidden) cmpReload() }, 4000)
     return () => clearTimeout(t)
-  }, [pending, cmp.data, cmp.reload])
+  }, [pending, cmpData, cmpReload])
 
   const c = cmp.data?.comparison
   const isPlex = id === PLEX_TYPE_ID
@@ -66,9 +69,9 @@ export default function Item() {
           </div>
           <div className="row">
             <TrackButton id={id} name={info.data?.type?.name} inBasket={info.data?.tracked} />
-            <Link to={`/compare?types=${id}`}><button className="ghost">Compare</button></Link>
-            <Link to={`/alerts?type=${id}`}><button className="ghost">🔔 Alert</button></Link>
-            <a href={csvUrl(`/types/${id}/compare`)}><button className="ghost">Export CSV</button></a>
+            <Link to={`/compare?types=${id}`} className="btn-link">Compare</Link>
+            <Link to={`/alerts?type=${id}`} className="btn-link">🔔 Alert</Link>
+            <a className="btn-link" href={csvUrl(`/types/${id}/compare`)}>Export CSV</a>
           </div>
         </div>
         {t?.description && <Description text={t.description} />}
@@ -86,6 +89,7 @@ export default function Item() {
             <Stat label={`${refName} ${monthLabel(c.prev_month)} → ${monthLabel(c.month)}`} value={<Delta value={forge?.mom_pct} />} sub={forge?.month_avg ? `avg ${isk(forge.month_avg)}` : 'no history yet'} />
           </div>
           <ForecastCard id={id} region={refRegion} refName={refName} />
+          <IndustryBuildCard id={id} />
           <HubTable c={c} />
           <RegionTable c={c} />
           <PriceByRegion c={c} />
@@ -137,9 +141,17 @@ function Description({ text }) {
   const [open, setOpen] = useState(false)
   const clean = text.replace(/<[^>]+>/g, '').trim()
   if (!clean) return null
+  const long = clean.length >= 260
   return (
-    <p className="small muted" style={{ margin: '12px 0 0', maxWidth: 900, whiteSpace: 'pre-line', cursor: 'pointer' }} onClick={() => setOpen(!open)}>
-      {open || clean.length < 260 ? clean : clean.slice(0, 260) + '… (more)'}
+    <p className="small muted" style={{ margin: '12px 0 0', maxWidth: 900, whiteSpace: 'pre-line', cursor: long ? 'pointer' : undefined }}
+      {...(long ? {
+        role: 'button',
+        tabIndex: 0,
+        'aria-expanded': open,
+        onClick: () => setOpen(!open),
+        onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(!open) } },
+      } : {})}>
+      {open || !long ? clean : clean.slice(0, 260) + '… (more)'}
     </p>
   )
 }
@@ -153,7 +165,7 @@ function TrackButton({ id, name, inBasket }) {
   }
   return (
     <>
-      <button className={watching ? 'ghost' : 'primary'} onClick={toggle} title="Your watchlist is stored in this browser only">
+      <button type="button" className={watching ? 'ghost' : 'primary'} onClick={toggle} title="Your watchlist is stored in this browser only">
         {watching ? '★ On my watchlist' : '☆ Add to watchlist'}
       </button>
       {inBasket && <span className="pill" title="Part of the site-wide Eden Index basket">in site basket</span>}
@@ -345,10 +357,11 @@ function HistoryCharts({ id, c, pending }) {
             ))}
           </select>
           {sel.map((rid) => (
-            <span key={rid} className="pill" style={{ cursor: 'pointer' }} onClick={() => toggleRegion(rid)} title="Remove">{names[rid]} ✕</span>
+            <button key={rid} type="button" className="pill pill-btn" onClick={() => toggleRegion(rid)} title="Remove" aria-label={`Remove ${names[rid]}`}>{names[rid]} ✕</button>
           ))}
         </div>
         <Legend items={series} hidden={hidden} onToggle={(k) => setHidden({ ...hidden, [k]: !hidden[k] })} />
+        <ErrorBox error={hist.error} />
         {hist.loading && !hist.data ? <Loading /> : priceRows.length ? (
           <ResponsiveContainer width="100%" height={320}>
             <LineChart data={priceRows} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>

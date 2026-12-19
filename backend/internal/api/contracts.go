@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ func (s *Server) contractRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/contracts/items", s.contractItems)
 	mux.HandleFunc("GET /api/v1/contracts/liquidity", s.contractLiquidity)
 	mux.HandleFunc("GET /api/v1/contracts/{id}", s.contractDetail)
+	mux.HandleFunc("POST /api/v1/contracts/{id}/queue", s.queueContractDetailHistory)
 }
 
 // contractParams reads mode/tax/broker query parameters.
@@ -114,10 +116,12 @@ func (s *Server) contractOpportunities(w http.ResponseWriter, r *http.Request) {
 				o.Classification, strings.Join(o.Tags, " "), o.DateExpired, o.StartName, o.EndName, fmtF(&o.Reward),
 				fmtF(&o.Collateral), fmtF(&o.Volume), fmtF(o.ISKPerJump)})
 		}
-		writeCSV(w, "contract-opportunities", []string{"contract_id", "type", "region", "title", "main_item", "items", "cost",
+		if err := writeCSVWithMeta(w, "contract-opportunities", []string{"contract_id", "type", "region", "title", "main_item", "items", "cost",
 			"value_sell", "value_buy", "net_profit", "margin_pct", "profit_1sigma", "ttl_days", "volatility_pct", "risk",
 			"confidence", "score", "classification", "tags", "expires", "start", "end", "reward", "collateral", "volume_m3",
-			"isk_per_jump"}, out)
+			"isk_per_jump"}, out, &exportMeta{Total: total}); err != nil {
+			log.Printf("export contract opportunities: %v", err)
+		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"params": f, "total": total, "rows": rows})
@@ -151,10 +155,12 @@ func (s *Server) contractItems(w http.ResponseWriter, r *http.Request) {
 				fmtF(it.DiscountPct), fmtF(it.BestDiscountPct), strconv.Itoa(it.Sales30), fmtF(it.DailyVolume),
 				fmtF(it.Volatility), fmtF(it.TTLMedian)})
 		}
-		writeCSV(w, "contract-items", []string{"type_id", "name", "category", "contracts", "units", "market_price", "contract_price", "median_unit",
+		if err := writeCSV(w, "contract-items", []string{"type_id", "name", "category", "contracts", "units", "market_price", "contract_price", "median_unit",
 			"icw_price", "icw_median", "icw_contracts",
 			"jita_sell", "jita_buy", "median_vs_jita_pct", "best_vs_jita_pct", "contract_sales_30d", "jita_daily_volume",
-			"volatility_pct", "ttl_days_median_qty"}, out)
+			"volatility_pct", "ttl_days_median_qty"}, out); err != nil {
+			log.Printf("export contract items: %v", err)
+		}
 		return
 	}
 	writeJSON(w, 200, rows)
@@ -184,19 +190,58 @@ func (s *Server) contractDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "contract not found (only public contracts in scanned regions are indexed)")
 		return
 	}
-	// Liquidity needs The Forge history; queue what is missing so a reload
-	// shows complete numbers.
-	if s.worker != nil {
-		var ids []int
-		for _, ln := range d.Lines {
-			if ln.Priced && ln.Liquidity == nil {
-				ids = append(ids, ln.TypeID)
-			}
-		}
-		if len(ids) > 0 {
-			n, _ := s.worker.History.EnqueueRegionTypes(r.Context(), service.LiquidityRegion, ids)
-			w.Header().Set("X-History-Queued", strconv.Itoa(n))
+	// GET is read-only: POST /contracts/{id}/queue explicitly enqueues any
+	// missing liquidity history for the contract's priced items.
+	writeJSON(w, 200, d)
+}
+
+func missingContractLiquidityIDs(d *service.ContractDetail) []int {
+	if d == nil {
+		return nil
+	}
+	var ids []int
+	for _, ln := range d.Lines {
+		if ln.Priced && ln.Liquidity == nil {
+			ids = append(ids, ln.TypeID)
 		}
 	}
-	writeJSON(w, 200, d)
+	return ids
+}
+
+// queueContractDetailHistory is the explicit action that queues The Forge
+// history for priced contract lines missing liquidity.
+func (s *Server) queueContractDetailHistory(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "invalid contract id")
+		return
+	}
+	if s.worker == nil {
+		writeErr(w, http.StatusConflict, "ingestion is disabled")
+		return
+	}
+	d, err := s.analysis.ContractDetail(r.Context(), id, contractParams(r))
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if d == nil {
+		writeErr(w, http.StatusNotFound, "contract not found (only public contracts in scanned regions are indexed)")
+		return
+	}
+	ids := missingContractLiquidityIDs(d)
+	n := 0
+	if len(ids) > 0 {
+		n, err = s.worker.History.EnqueueRegionTypes(r.Context(), service.LiquidityRegion, ids)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":             true,
+		"contract_id":    id,
+		"history_queued": n,
+		"types_missing":  len(ids),
+	})
 }

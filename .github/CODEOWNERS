@@ -1,0 +1,35 @@
+# Eden Index domain ownership
+#
+# Replace the team slugs below with the repository's real GitHub users/teams
+# before enabling branch-protection code-owner review. The paths show which
+# domain owns each area; changes touching formulas, data sources or deployment
+# hardening should include the relevant owner(s).
+#
+# Default owner for repository-wide files
+*                               @eden-index/maintainers
+
+# Backend domains
+/backend/cmd/                   @eden-index/backend-api
+/backend/internal/api/          @eden-index/backend-api
+/backend/internal/config/       @eden-index/backend-api
+/backend/internal/ingestion/    @eden-index/backend-ingestion
+/backend/internal/service/      @eden-index/backend-service
+/backend/internal/logbuf/       @eden-index/backend-api
+
+# Frontend
+/frontend/                      @eden-index/frontend
+
+# Documentation, methodology, operations and notices
+/docs/                          @eden-index/docs
+/README.md                      @eden-index/docs @eden-index/backend-api
+/roadmap.md                     @eden-index/docs
+/THIRD_PARTY_NOTICES.md         @eden-index/docs
+/MER/README.md                  @eden-index/docs @eden-index/backend-ingestion
+/.github/                       @eden-index/docs @eden-index/backend-api
+
+# Deployment, CI and configuration examples
+/Dockerfile                     @eden-index/backend-api @eden-index/docs
+/docker-compose.yml             @eden-index/backend-api @eden-index/docs
+/.env.example                   @eden-index/backend-api @eden-index/docs
+/.gitignore                     @eden-index/docs
+/database/                      @eden-index/backend-service

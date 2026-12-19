@@ -1,69 +1,132 @@
 # Eden Index
 
-Market analysis for EVE Online. Eden Index pulls public market data from the
-EVE Swagger Interface (ESI) for **every region with a market**, including
-empire space, NPC and sovereign nullsec, Pochven, Zarzakh (Yasna Zakh) and
-wormhole space where public structures trade. It then compares prices across
-regions and month over month.
+Market analysis and trading intelligence for EVE Online. Eden Index pulls
+public market data from the EVE Swagger Interface (ESI) for **every region with
+a market** — empire space, NPC and sovereign nullsec, Pochven, Zarzakh,
+wormhole space and CCP's global PLEX market — plus public contracts, the
+Monthly Economic Report, the EVE static data export (SDE), Zkillboard and its
+own long-term order-book snapshots. It compares prices across regions and
+month over month, values contracts and industry, and serves a React UI and
+JSON/CSV API from one Go process.
 
 ![stack](https://img.shields.io/badge/backend-Go-00ADD8) ![stack](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61DAFB) ![db](https://img.shields.io/badge/db-SQLite%20%7C%20PostgreSQL-336791)
 
 ## Features
 
+### Market and regional analysis
+
 | Page | What it does |
 |---|---|
 | **Dashboard** | The *Eden Index*, a regional cost-of-goods index (basket price vs Jita), plus its monthly trend, Jita basket inflation, top monthly movers per region, and a hub price board for Jita, Amarr, Dodixie, Hek and Rens. |
 | **Market Browser** | Drill down Category → Subcategory → Item over the full EVE market tree. For any region and month: price vs Jita, month-over-month change, median stats per subcategory, 12-month category price-level and vs-Jita trend charts, CSV export. |
-| **Item page** | Click-to-copy prices for pasting into the EVE client, a 7-day moving-average overlay, a day-of-week seasonality chart (price and volume by weekday vs the rest of the week), station-level prices and spreads at the five trade hubs, plus order-book stats in every region (robust p5 sell, best buy, stock, vs Jita), monthly and 30-day averages, 30-day trend and volatility (std-dev of daily returns), sell-price-by-region chart, multi-region daily/monthly price history, volume chart and monthly table. History is fetched on demand when you open an item. |
-| **Regional Compare** | Several items side by side across chosen regions (for example, *is it cheaper in sov null than in Jita?*): price matrix, relative-price chart, monthly trend. |
-| **Divergence Heatmap** | Items × regions matrix of % difference from Jita for any market group. A hierarchical category tree with search and subcategory chips, a region picker (show/hide any region, with saved selections), and a percentage colour-intensity slider. |
-| **Cross-Market Gaps** | Compares the sell book of a region against each trade hub and ranks profitable buy-hub/sell-region routes by gap, liquidity, order depth and confidence. Includes one-item detail and a live snapshot. |
-| **System Threat** | 0-100 vulnerability scores for solar systems, built from the last 30 days of MER battles, contract activity and regional production/destruction/bounty figures, plus public Zkillboard system totals and ship-group composition (kills, ISK destroyed, capital/supercapital/black-ops and mining/ratting hull activity, estimated for the last 30 days). A constellation map plus component and Zkill breakdowns. |
-| **Price Forecast** | Damped Holt-trend forecasts of the 30-day average for items with enough trade history, with 80% and 95% model intervals, predicted sell/buy prices, a confidence score, uncapped units/day volume, and live cross-region price gaps. The item page carries a compact forecast card. |
-| **Trade Routes** | Arbitrage finder between two regions **or two hub stations** (e.g. Jita 4-4 → Amarr VIII), either selling instantly into buy orders or listing. Accounts for tax and broker fees, caps listing volume by known demand, and shows ISK/m³. Hub-to-hub routes show safest/shortest jump counts and profit per jump. |
-| **Regions** | Every region with live order counts and its Eden Index, plus ISK, m³ and units traded (all regions and per region), a **Non-PLEX trade total**, and the share of the total ISK money supply traded, over a weekly, monthly, quarterly or yearly window, next to the official MER trade value. CCP's Global PLEX Market is included as its own region so PLEX is priced and tracked; the non-PLEX split removes it from the totals. Each region page shows the same totals, movers, and import/export opportunities against Jita. |
-| **Economics** | The Monthly Economic Report (MER) from Fenris Creations (FC, formerly CCP), imported automatically: money supply and velocity; mining of asteroid ore, ice, moon materials and gas by security band and region; production and destruction values; kills, ISK lost and the most destroyed hulls (aggregated from the MER kill dump); ISK sinks and faucets; commodity faucets; CCP's price indices; and per-region key figures. |
-| **Appraisal** | Paste an inventory or contract window, an EFT fitting, a multibuy list or `qty name` lines. It values everything at any hub or region, shows totals at all five hubs (where to sell), the best hub to dump each item into buy orders, and the total m³. A price-percentage control scales every regional price; a historical chart values the same basket over 30/90/365 days; stored forecasts add predicted totals and per-item upside; and refining/compression calculators show ore and ice outputs (at a chosen yield) and the cheapest compressed ore/ice/gas source for input minerals and byproducts (1:1 quantity, with real volume savings). |
-| **Price Alerts** | Alerts on sell (p5), sell min or best buy for any item in a region or hub station, such as "Large Skill Injector drops below 700M in Jita 4-4". They are **stored in the visitor's browser** and checked against the public order books while a tab is open (optional desktop notifications). They fire once per crossing. |
-| **Watchlist** | A personal watchlist **stored in the visitor's browser**, with CSV import/export. It can replace the site basket for the dashboard's Jita basket and Eden Index evaluation. The site-wide basket (items whose full history is refreshed every cycle) is managed by the admin. |
+| **Item page** | Click-to-copy prices, a 7-day moving-average overlay, day-of-week seasonality, station-level prices/spreads at the five hubs, order-book stats in every region, monthly and 30-day averages, trend and volatility, multi-region history/volume, an **Industry build card** (cost, margin, time, build-vs-buy tree when SDE data is loaded), and a compact forecast card. History is fetched on demand when you open an item. |
+| **Regional Compare** | Several items side by side across chosen regions (for example, *is it cheaper in sov null than in Jita?*): price matrix, relative-price chart and monthly trend. |
+| **Divergence Heatmap** | Items × regions matrix of % difference from Jita for any market group, with category tree, region picker (saved selections) and a colour-intensity slider. |
+| **Cross-Market Gaps** | Compares each region's sell book against the trade hubs and ranks profitable routes by gap, liquidity, order depth and confidence. Includes one-item detail and a live snapshot. |
+| **System Threat** | 0–100 vulnerability scores for solar systems from 30 days of MER battles, contract activity, regional production/destruction/bounty figures, security/geometry and optional public Zkillboard activity and hull groups. Includes a constellation map and component/Zkill breakdowns. |
+| **Price Forecast** | Damped Holt-trend 30-day forecasts for items with enough trade history, with 80%/95% intervals, predicted sell/buy prices, confidence, uncapped volume and cross-region gaps. |
+| **Trade Routes** | Arbitrage between two regions **or two hub stations** (e.g. Jita 4-4 → Amarr VIII), selling instantly into buy orders or listing, with tax/broker fees, demand-capped volume, ISK/m³ and hub-to-hub jump counts/profit per jump. |
+| **Regions / Region** | Every region with live order counts and its Eden Index, ISK/m³/unit trade totals over weekly/monthly/quarterly/yearly windows, a Non-PLEX trade total, money-supply share and MER comparison; each region page adds movers and Jita import/export opportunities. |
+| **Economics** | Monthly Economic Report datasets imported automatically: money supply/velocity; mining, production and destruction by security band/region; moon materials; ISK sinks/faucets; commodity faucets; price indices; regional key figures; kill-dump aggregates (`kills_daily`, `kills_region`, `kills_ship`, `battles`). |
+| **Appraisal** | Paste inventory/contract/EFT/multibuy text; value at any hub/region with totals at all five hubs, best dump hub, m³, price scaling, daily value history, stored forecast overlays, and refining/compression calculators. |
+| **Price Alerts** | Alerts on sell (p5), sell min or best buy for any item in a region/hub station, stored in the visitor's browser and checked against public order books while a tab is open (optional desktop notifications). Fires once per crossing; optional server webhook for admin-managed alerts. |
+| **Watchlist** | Personal browser-stored watchlist with CSV import/export; can replace the site basket for dashboard/ Eden Index evaluation. The site-wide basket (full-history refresh) is managed by the admin. |
 | **Data Sources** | Public data-freshness view: job status, last success and next run. |
-| **Admin panel** (`/admin`) | Operator login. Run jobs now, manage the site basket (with CSV import), resource usage (memory, goroutines, DB size, cache, rate-limited clients), ESI budget, history queue, run history, ingestion errors and a live server log. |
-| **About** | Goals, features, credits, Q&A on data access and ethics, and the legal / AI-usage notice. |
+| **Admin panel** (`/admin`) | Operator login (fail-closed). Run jobs now, manage the site basket, inspect resource usage, ESI budget, history queue, run history, ingestion errors and live server logs. |
+| **About** | Goals, feature list, data sources, Q&A on ethics/data access and legal/notices copy. |
+
+### Industry Intelligence
+
+Industry Intelligence builds a recipe graph from the CCP SDE (JSONL archive
+via the EVE Ref mirror, or a local ZIP/extracted directory), refreshes ESI
+system cost indices daily, and values builds against Eden Index order books.
+Built-in assumption profiles (`npc-max`, `engineering-t2`, `casual`, `capital`)
+and per-request overrides cover ME/TE, runs, skills, structure/rig/implant
+bonuses, fees/taxes, system/region, price basis and invention. See
+[docs/methodology-industry.md](docs/methodology-industry.md) for formulas,
+assumptions and limitations.
+
+| Page / place | What it does |
+|---|---|
+| **Industry Overview** (`/industry`) | SDE/system-index freshness, top margin/ROI/profit opportunities, best-ROI summary and navigation to the tools. Shows a clear gate until the SDE has been imported. |
+| **Cost Calculator** (`/industry/calculator`, `/industry/calculator/:typeId`) | Item search, profile/override controls, direct or recursive build-vs-buy cost tree, material/time/fee/invention breakdown, margin/ROI/ISK-per-hour, confidence, warnings, bottlenecks and price sources. |
+| **Margins & Opportunities** (`/industry/opportunities`) | Ranked margins, ROI and profit per output type for a region/profile, with stored daily rankings or on-demand recompute, filters, CSV export and links to the calculator. |
+| **Blueprints & BPCs** (`/industry/blueprints`) | Blueprint search/details, copy (BPC) valuation with ME/TE, runs, research premium and replacement-cost cap, and invention information. |
+| **Production Plans** (`/industry/plans`) | Multi-run plan from quantity and ME/TE: build time, job count (SDE max runs), material shopping list, budget/deadline checks and warnings. |
+| **Item page build card** | Compact cost/margin/time summary for manufacturable items with a link to the full calculator. |
+
+Industry data requires the `sde` job (`go run ./cmd -run sde`). The `industry`
+job (`go run ./cmd -run industry`) refreshes ESI system cost indices and stored
+rankings. Schema tables: `sde_types`, `sde_imports`, `industry_recipe`,
+`industry_recipe_input`, `industry_recipe_skill`, `industry_system_index`,
+`industry_opportunities`.
 
 ### Contract mode
 
-The **Markets ⇄ Contracts** slider at the top of the sidebar switches to contract mode (everything under `/contracts`), which has its own colour scheme but the same charts and controls. It is a Go port of EVE Contract Radar, and like the rest of Eden Index it only uses public ESI routes (`/contracts/public/...`, `/universe/names`, `/universe/stations`, `/route`). No login and no SSO scopes.
+The **Markets ⇄ Contracts** slider switches to contract mode (under
+`/contracts`). It is an original Go reimplementation inspired by EVE Contract
+Radar and uses only public ESI routes (`/contracts/public/...`,
+`/universe/names`, `/universe/stations`, `/route`). No login or SSO scopes.
 
 | Page | What it does |
 |---|---|
-| **Overview** | Contract counts, the **contract price index** (asking price vs Jita value, per region, per market category and over time), the **liquidity index** (% of contract value sellable at Jita within 7 days), median time to liquidate, margin and time-to-liquidate distributions, a risk-vs-reward scatter and the top opportunities. |
-| **Opportunities** | Every item exchange and auction valued line by line against the Jita 4-4 order book, either listed (sales tax and broker fee) or dumped into buy orders (sales tax). Shows net profit, margin, time to sell, profit after a one-sigma price move, risk, confidence, score, reason tags and warnings. Filters and CSV export. |
-| **Contract page** | Valued item lines with Jita velocity, time to sell, volatility and one-sigma move per line, a liquidation curve, the assessment ("why", tags, warnings), issuer and locations. |
-| **Items vs Market** | Single-item contracts grouped by item: cheapest and median unit ask vs Jita, the discount chart, and *contract sales* (contracts that disappeared before expiring). |
-| **Time to Liquidate** | Velocity (units and ISK per day), volatility, 30-day trend, time to sell a typical contract quantity and every unit on contracts, days of supply, and liquidity bands for every item type on contracts. |
-| **Courier Contracts** | Reward, collateral, volume, high-sec jump count, ISK per jump, ISK per m³ and reward/collateral for every courier contract. |
+| **Overview** | Contract counts, contract price index (asking vs Jita value by region/category/time), liquidity index (% value sellable at Jita within 7 days), median TTL, margin/TTL distributions, risk-vs-reward scatter and top opportunities. |
+| **Opportunities** | Item exchange and auction contracts valued line by line at Jita 4-4, listed or dumped into buy orders, with net profit, margin, time to sell, profit after a one-sigma move, risk, confidence, score, tags/warnings, filters and CSV export. |
+| **Contract page** | Valued item lines with Jita velocity, time to sell, volatility and one-sigma move, liquidation curve, assessment/warnings, issuer and locations. |
+| **Items vs Market** | Single-item contracts grouped by item: cheapest/median unit ask vs Jita, discount chart, and contract sales (disappeared before expiry). |
+| **Time to Liquidate** | Velocity, volatility, 30-day trend, time to sell, days of supply and liquidity bands per item type. |
+| **Courier Contracts** | Reward, collateral, volume, high-sec jump count, ISK/jump, ISK/m³ and reward/collateral. |
 
 How contracts are valued and scored:
 
-- **Prices** come from Eden Index's own order books: robust sell (p5) and buy at Jita 4-4, falling back to The Forge. Blueprint copies have no market price and are excluded from the value. Items the issuer *asks for* add to the cost. Thin markets are not trusted: an ask above 1.5× the 30-day traded average is capped, and an item with no Jita trades in 30 days is valued at the best bid (or CCP's average price).
-- **Time to liquidate** uses The Forge trade history of the last 30 days. When listed at the best price, the first unit sells to the next buyer (1/V days, where V is units per day), and the rest sell at 20% of daily volume so the price holds. Different item types sell in parallel, so a contract is liquidated when its slowest type (≥2% of value) is. History for every item on contracts is queued automatically after each scan.
-- **Risk and score** are ported from Contract Radar: scam keywords, courier collateral and reward ratio, singleton/BPC/abyssal items, unpriced lines and large outlays, plus new checks for low liquidity, volatility, thin markets, "too good to be true" margins and missing history. Score = 35% margin + 25% net profit + 15% confidence + 10% liquidity + 10% time left + 5% watchlist − risk.
-- **Contract price index**: a weighted geometric mean of asking price ÷ Jita value over fully priced item exchanges worth at least 1M. Weights are √value. Asks above 4× or below ¼ of the value, and researched blueprints, are left out. 100 = Jita parity. The index is recorded daily per region.
+- **Prices** use Eden Index order books: robust sell (p5) and buy at Jita 4-4,
+  falling back to The Forge. Bare blueprint copies have no market price and are
+  excluded from value; items the issuer *asks for* add to cost. Thin markets
+  are capped at 1.5× the 30-day traded average; items with no Jita trades in 30
+  days use best bid or CCP average price.
+- **Time to liquidate** uses The Forge 30-day trade history: the first unit
+  sells in 1/V days (V = units/day) and the rest at 20% of daily volume so the
+  price holds. Item types sell in parallel; the contract is liquidated when its
+  slowest type (≥2% of value) is. Forge history for contract items is queued
+  automatically after each scan.
+- **Risk and score** follow the Contract Radar model: scam keywords, courier
+  collateral/reward ratios, singletons/BPCs/abyssals, unpriced lines, large
+  outlays, low liquidity, volatility, thin markets, "too good to be true"
+  margins and missing history. Score = 35% margin + 25% net profit + 15%
+  confidence + 10% liquidity + 10% time left + 5% watchlist − risk.
+- **Contract price index** is a √value-weighted geometric mean of asking price ÷
+  Jita value over fully priced item exchanges worth at least 1M, excluding
+  ratios outside 0.25–4 and researched blueprints (100 = Jita parity), recorded
+  per region daily.
 
 ### How prices are computed
 
-- **Order-book snapshots**: every order in every region (`/markets/{region}/orders`) is reduced per item to min sell, max buy, total stock, and a **p5 price**. The p5 price is the volume-weighted average of the best 5% of volume on each side, which is far more robust against single bait orders than the raw min or max. One snapshot is kept per day, so Eden Index builds its own long-term history for all ~19k items.
-- **Monthly order-book rollup**: every 6 hours the daily snapshots are averaged per month into a permanent table. Items without fetched trade history still get month-over-month figures, marked ° in the Market Browser, and these monthly numbers outlive the daily-snapshot retention.
-- **Trade history**: daily average/high/low/volume from `/markets/{region}/history` (~13 months back). Monthly figures are **volume-weighted averages**.
-- **Outlier filtering**: thin markets print absurd trades, such as a ship "sold" for 1% of its value or units dumped into a 100× scam buy order. Days more than 3× away from the volume-weighted median of the surrounding ±15 days are flagged and excluded from averages. About 3% of rows are flagged, but they carry only ~0.15% of traded volume.
-- **Eden Index**: for the watchlist basket, the geometric mean of each region's price relative to The Forge, × 100. 100 means Jita parity; 120 means 20% pricier on average.
+- **Order-book snapshots**: every order in every region (`/markets/{region}/orders`)
+  is reduced per item to min sell, max buy, total stock and a **p5 price** (the
+  volume-weighted average of the best 5% of volume on each side). One snapshot
+  is kept per day, building long-term history for ~19k items.
+- **Monthly rollup**: daily snapshots are averaged per month into a permanent
+  table (`snapshot_monthly`); `PruneSnapshots` rolls up affected months before
+  deleting old daily rows, so monthly history outlives the daily retention.
+- **Trade history**: daily average/high/low/volume from
+  `/markets/{region}/history` (~13 months back). Monthly figures are
+  **volume-weighted averages**.
+- **Outlier filtering**: days more than 3× away from the volume-weighted median
+  of surrounding ±15 days are flagged and excluded from averages.
+- **Eden Index**: for the watchlist basket, the √-weighted geometric mean of
+  each region's price relative to The Forge × 100 (100 = Jita parity).
 
 ## Quick start (development)
 
-Requirements: Go 1.26+, Node 20+.
+Requirements:
+
+- **Go 1.26+** — `backend/go.mod` selects toolchain **1.26.9**; CI and the
+  Docker image pin Go **1.26.9**.
+- **Node 24 LTS** (or any version satisfying Vite 8's engines
+  `^20.19.0 || >=22.12.0`); CI and Docker pin Node **24**.
 
 ```bash
-# 1. Backend: API on :8080 and background ingestion (SQLite file, no setup needed)
+# 1. Backend: API on :8080 and background ingestion (SQLite file, no setup)
 cd backend
 go run ./cmd
 
@@ -73,174 +136,365 @@ npm install
 npm run dev
 ```
 
-On first start, the backend loads static data (regions, market groups, item
-names: ~2.5 min), then all regional order books (~2 min), then history for the
-watchlist (~2 min). Watch progress on the **Data Sources** page.
+On first start the backend loads static data (regions, market groups, item
+names), then regional order books, then history for the watchlist and the SDE
+recipe import (`sde`) after static data is ready. Watch progress on **Data
+Sources** or **Admin**.
 
-### Single-binary / production
+### Environment files
+
+The Go binary reads **process environment variables only**; it does **not**
+auto-load `.env`. Export variables before a native run (for example
+`set -a; . ./.env; set +a` in a POSIX shell, or set them in the service/OS
+environment). Docker Compose automatically reads `.env` next to
+`docker-compose.yml` and passes the app variables through. In Compose,
+`EDEN_BIND`/`EDEN_PORT` are host-port settings only; native runs use
+`EDEN_LISTEN`.
+
+### Production build (API + frontend directory)
+
+The frontend is **not embedded** in the Go binary. The binary serves static
+files from `EDEN_FRONTEND_DIR` (default `../frontend/dist`, relative to the
+working directory):
 
 ```bash
 cd frontend && npm run build          # outputs frontend/dist
 cd ../backend && go build -o eden-index ./cmd
-./eden-index                          # serves the API and ../frontend/dist on :8080
+./eden-index                          # serves API + ../frontend/dist on :8080
 ```
 
-Or with Docker (see [Deploying publicly](#deploying-publicly) for a public site):
+Running the binary from the repository root without setting
+`EDEN_FRONTEND_DIR` logs "serving API only". Set
+`EDEN_FRONTEND_DIR=/path/to/frontend/dist` if you run it from elsewhere.
+
+Or with Docker (see [Deploying publicly](#deploying-publicly)):
 
 ```bash
 cp .env.example .env                             # set EDEN_ADMIN_PASSWORD and EDEN_USER_AGENT
-docker compose up -d --build                     # SQLite in a volume
-docker compose --profile postgres up -d --build  # also starts PostgreSQL (see compose file)
+docker compose up -d --build                     # SQLite in the eden-data volume
+
+# PostgreSQL: put these in .env, then start with the profile:
+# EDEN_DB_DRIVER=postgres
+# EDEN_DB_DSN=postgres://eden:<EDEN_PG_PASSWORD>@db:5432/eden?sslmode=disable
+docker compose --profile postgres up -d --build
 ```
+
+The `postgres` profile starts a `postgres:17-alpine` service with a
+`pg_isready` healthcheck; `app` has `depends_on` with
+`condition: service_healthy` (marked optional so the default SQLite compose
+project still validates). Compose does **not** switch the DB driver
+automatically — set `EDEN_DB_DRIVER`/`EDEN_DB_DSN` in `.env`. The Postgres port
+is not published to the host.
 
 ### CLI helpers
 
+Run from `backend/` (or use `go -C backend`):
+
 ```bash
-go run ./cmd -run static            # run one ingestion job and exit (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill)
-go run ./cmd -print-schema postgres # print the SQL schema (also in database/schema.sql)
+go run ./cmd -run static      # one job and exit
+go run ./cmd -run sde         # download/import EVE SDE recipe graph
+go run ./cmd -run industry    # refresh ESI system indices + stored rankings
+go run ./cmd -run mer         # import local/remote Monthly Economic Reports
+go run ./cmd -run contracts   # scan public contracts
+# jobs: static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|
+#       prediction|vulnerability|zkill|sde|industry
+go run ./cmd -print-schema postgres   # print SQL schema (matches database/schema.sql)
 ```
+
+Regenerate the schema snapshot after schema changes:
+`go -C backend run ./cmd -print-schema postgres > database/schema.sql` (CI
+checks that it matches).
+
+Scheduled jobs (in-process; all wait for the first successful `static` load;
+`EDEN_NO_INGEST=1` disables the scheduler):
+
+| Job | Default interval | Notes |
+|---|---|---|
+| `static` | 168h | ESI regions, market groups, types and global prices. |
+| `snapshots` | 1h | Regional order books, daily snapshot retention, triggers `sweep`. |
+| `history` | 6h | Tracked basket history. |
+| `prices` | 24h | Global average/adjusted prices. |
+| `rollup` | 6h | Daily snapshots → permanent monthly averages. |
+| `sweep` | 24h | Top-N item history per region (`EDEN_HISTORY_SWEEP`). |
+| `mer` | 12h | Local MER folders and EVE Ref mirror/backfill (`EDEN_NO_MER` disables). |
+| `contracts` | 30m | Public contract scan, valuation, indexes, pruning (`EDEN_NO_CONTRACTS` or interval 0 disables). |
+| `crossmarket` | 6h | Stored region-vs-hub gaps. |
+| `prediction` | 6h | Stored 30-day forecasts. |
+| `vulnerability` | 24h | System Threat scores. |
+| `zkill` | 24h | Top systems Zkillboard enrichment (`EDEN_NO_ZKILL` or limit 0 disables). |
+| `sde` | 168h | SDE JSONL/zip import into Industry recipe tables (`EDEN_NO_SDE` disables). |
+| `industry` | 24h | ESI system cost indices and stored rankings (`npc-max`, `engineering-t2` for The Forge by default). |
+
+Run a single job with `go run ./cmd -run <job>` (for example `-run sde` or
+`-run industry`); see [docs/OPERATIONS.md](docs/OPERATIONS.md) for cadence,
+retention and ownership.
 
 ## Configuration
 
-All settings are environment variables:
+All settings are environment variables; `.env.example` lists them with
+comments. Selected defaults:
 
 | Variable | Default | Notes |
 |---|---|---|
-| `EDEN_LISTEN` | `:8080` | HTTP listen address |
-| `EDEN_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
-| `EDEN_DB_DSN` | `eden-index.db` | SQLite file path, or e.g. `postgres://user:pass@host:5432/db?sslmode=disable` |
-| `EDEN_FRONTEND_DIR` | `../frontend/dist` | Built frontend to serve (optional) |
-| `EDEN_USER_AGENT` | generic | **Please set** to include contact info, as FC (formerly CCP) asks for this |
-| `EDEN_ESI_RPS` | `15` | Max ESI requests per second |
-| `EDEN_ESI_CONCURRENCY` | `8` | Max in-flight ESI requests |
-| `EDEN_SNAPSHOT_INTERVAL` | `1h` | Order-book refresh interval |
-| `EDEN_HISTORY_INTERVAL` | `6h` | Watchlist history refresh check (ESI updates history daily ~11:05 UTC) |
-| `EDEN_STATIC_INTERVAL` | `168h` | Static data refresh |
-| `EDEN_SNAPSHOT_RETAIN_DAYS` | `120` | Days of daily snapshots to keep |
-| `EDEN_ALERT_WEBHOOK` | *(empty)* | Discord/Slack-compatible webhook URL that fired price alerts are posted to |
-| `EDEN_ADMIN_USER` | `admin` | Admin panel login name |
-| `EDEN_ADMIN_PASSWORD` | *(generated)* | Admin panel password. If empty, a random one is generated at each start and printed to the log. Admin features are never open without credentials |
-| `EDEN_ADMIN_TOKEN` | *(empty)* | Optional static token for scripts (`X-Admin-Token` or `Authorization: Bearer`) |
-| `EDEN_TRUST_PROXY` | | `1` behind a reverse proxy: use `X-Forwarded-For`/`X-Forwarded-Proto` for client IPs, Secure cookies and HSTS |
-| `EDEN_RATE_LIMIT` · `EDEN_RATE_BURST` | `10` · `60` | Per-IP API token bucket (requests/s, burst). Expensive endpoints cost more tokens |
-| `EDEN_API_CONCURRENCY` | `16` | Max in-flight API requests; the API returns `429` + `Retry-After` when saturated instead of queueing behind the database |
-| `EDEN_CORS_ORIGIN` | *(none)* | Extra origin allowed to call `/api` cross-site (the bundled frontend is same-origin and needs none) |
-| `EDEN_HISTORY_SWEEP` | `150` | Daily history for the top N most-ordered items per region, behind the regional trade totals (`0` = off) |
-| `EDEN_NO_MER` | | `1` = disable the Monthly Economic Report importer |
-| `EDEN_MER_BACKFILL` | `12` | Months of regional MER data to import on first run (~70 MB download each) |
-| `EDEN_MER_DIR` | `../MER` | Folder of extracted reports, one `YYYYMM/` subfolder each (see [MER/README.md](MER/README.md)); imported before anything is downloaded |
-| `EDEN_MER_BASE` | EVE Ref MER mirror | Where `EVEOnline_MER_YYYYMM.zip` files are fetched from (default `https://data.everef.net/ccp/mer`) |
-| `EDEN_CONTRACT_REGIONS` | the five hub regions | Comma-separated region ids to scan for public contracts, or `all` |
-| `EDEN_CONTRACT_INTERVAL` | `30m` | Contract scan interval (ESI caches public contracts for 30 minutes) |
-| `EDEN_CONTRACT_ITEM_BUDGET` | `4000` | Max contract item lists fetched per scan; the first scans of a busy region take a few rounds |
-| `EDEN_CONTRACT_ALERT_PROFIT` | `0` (off) | Post new contracts with at least this net profit (ISK, risk < 40) to `EDEN_ALERT_WEBHOOK` |
-| `EDEN_NO_CONTRACTS` | | `1` = disable the contract scanner |
-| `EDEN_NO_ZKILL` | | `1` = disable public Zkillboard enrichment on the System Threat page |
-| `EDEN_ZKILL_BASE` | `https://zkillboard.com/api` | Zkillboard API base URL |
-| `EDEN_ZKILL_RPS` | `1` | Max Zkillboard requests per second (please keep this polite) |
-| `EDEN_ZKILL_LIMIT` | `300` | Highest-scoring systems refreshed from Zkillboard per daily run (max 1000) |
-| `EDEN_NO_INGEST` | | `1` = API only, no background jobs |
+| `EDEN_LISTEN` | `:8080` | HTTP listen address (native/container). Use `127.0.0.1:8080` natively behind a proxy. |
+| `EDEN_FRONTEND_DIR` | `../frontend/dist` | Built frontend directory to serve (optional). |
+| `EDEN_DB_DRIVER` | `sqlite` | `sqlite` or `postgres`. |
+| `EDEN_DB_DSN` | `eden-index.db` | SQLite file path or PostgreSQL DSN. |
+| `EDEN_USER_AGENT` | generic | **Set** to include contact info as FC (formerly CCP) requests. |
+| `EDEN_ESI_BASE` | `https://esi.evetech.net` | ESI base URL. |
+| `EDEN_ESI_RPS` · `EDEN_ESI_CONCURRENCY` | `15` · `8` | ESI request budget. |
+| `EDEN_SNAPSHOT_INTERVAL` | `1h` | Order-book refresh interval. |
+| `EDEN_HISTORY_INTERVAL` | `6h` | Watchlist history refresh check. |
+| `EDEN_STATIC_INTERVAL` | `168h` | Static data refresh. |
+| `EDEN_SNAPSHOT_RETAIN_DAYS` | `120` | Daily snapshot retention (`0` disables pruning; months are rolled up first). |
+| `EDEN_ALERT_WEBHOOK` | *(empty)* | Discord/Slack-compatible webhook for fired alerts. |
+| `EDEN_ADMIN_USER` | `admin` | Admin panel login name. |
+| `EDEN_ADMIN_PASSWORD` | *(generated)* | Admin password; if empty a random one is generated at startup and logged. Admin is never open without credentials. |
+| `EDEN_ADMIN_TOKEN` | *(empty)* | Optional static script token (`X-Admin-Token` or `Authorization: Bearer`). |
+| `EDEN_TRUST_PROXY` | *(empty)* | `1` behind a trusted proxy: use `X-Forwarded-For`/`X-Real-IP`/`X-Forwarded-Proto` for client IPs, Secure cookies and HSTS. |
+| `EDEN_RATE_LIMIT` · `EDEN_RATE_BURST` | `10` · `60` | Per-IP API token bucket (0 disables rate limiting). Expensive endpoints cost more. |
+| `EDEN_API_CONCURRENCY` | `16` | In-flight API cap; returns `429` + `Retry-After` when saturated. |
+| `EDEN_CORS_ORIGIN` | *(none)* | Extra origin allowed cross-site; bundled frontend is same-origin and needs none. |
+| `EDEN_HISTORY_SWEEP` | `150` | Daily history for top N ordered items per region (`0` = off). |
+| `EDEN_NO_MER` · `EDEN_MER_BASE` · `EDEN_MER_BACKFILL` · `EDEN_MER_DIR` | mirrors / `12` / `../MER` | MER importer toggle, base (EVE Ref default), first-run/backfill months and local extracted reports folder. |
+| `EDEN_NO_CONTRACTS` · `EDEN_CONTRACT_REGIONS` · `EDEN_CONTRACT_INTERVAL` | hubs / `30m` | Toggle, comma-separated region ids or `all`, and scan interval (`0` disables). |
+| `EDEN_CONTRACT_ITEM_BUDGET` · `EDEN_CONTRACT_ALERT_PROFIT` | `4000` · `0` | Per-scan item-list fetch budget and optional webhook alert threshold. |
+| `EDEN_NO_ZKILL` · `EDEN_ZKILL_BASE` · `EDEN_ZKILL_RPS` · `EDEN_ZKILL_LIMIT` | `1` rps / `300` | Zkillboard enrichment toggle/base/rate/limit (`0` limit disables). |
+| `EDEN_NO_SDE` | *(empty)* | `1` disables the SDE recipe importer (existing data still served). |
+| `EDEN_SDE_URL` | EVE Ref SDE JSONL mirror | `https://data.everef.net/ccp/sde/eve-online-static-data-latest-jsonl.zip` |
+| `EDEN_SDE_DIR` | *(empty)* | Local SDE `.zip` or extracted directory; takes precedence over `EDEN_SDE_URL`. |
+| `EDEN_SDE_CACHE` | OS temp dir | Downloaded archive cache path (default `eden-index-sde-latest.jsonl.zip` in temp). |
+| `EDEN_NO_INGEST` | *(empty)* | `1` = API only, no background jobs. |
+
+**Compose-only** variables (not read by the Go binary): `EDEN_BIND` (host
+interface, default `0.0.0.0`; set `127.0.0.1` behind a proxy), `EDEN_PORT`
+(host port, default `8080`), `EDEN_MEM_LIMIT` (`2g`) and `EDEN_PG_PASSWORD`.
+The app inside the container always listens on `:8080` (`EDEN_LISTEN`) with the
+frontend at `/app/frontend`.
 
 ## REST API
 
-All endpoints are `GET` and return JSON unless noted. Add `format=csv` to `groups/{id}`, `market`, `types/{id}/compare` and `arbitrage` to get CSV.
+Endpoints use `/api/v1` (plus `GET /healthz`); methods are listed. JSON unless
+noted; add `format=csv` to `groups/{id}`, `market`, `types/{id}/compare`,
+`arbitrage` and `contracts/opportunities` where supported.
+
+### Health and market
 
 | Endpoint | Description |
 |---|---|
-| `/api/v1/market?region=X&category=Y&month=YYYY-MM` | Items under a market group in a region: price, vs Jita, monthly avg, MoM |
-| `/api/v1/groups` · `/api/v1/groups/{id}?region=&month=` | Market tree (flat) · group overview (same as above) |
-| `/api/v1/groups/{id}/trend?region=&months=` | Monthly category price level (indexed) and region-vs-Jita ratio |
-| `/api/v1/regions` · `/api/v1/months` | Regions with market stats · months with history |
-| `/api/v1/types/search?q=` · `/api/v1/types?ids=` · `/api/v1/types/{id}` | Item search · bulk lookup · details |
-| `/api/v1/types/{id}/compare` | Item across all regions (queues history fetch) |
-| `/api/v1/types/{id}/history?regions=&days=` | Daily trade history (outliers excluded) |
-| `/api/v1/types/{id}/monthly?regions=` · `/api/v1/types/{id}/snapshots?regions=&days=` | Monthly aggregates · daily order-book snapshots |
-| `/api/v1/prices?types=&regions=` | Current order-book stats matrix (`regions` may include hub station ids) |
-| `/api/v1/hubs` | Trade hub stations (Jita 4-4, Amarr VIII, Dodixie, Rens, Hek) |
-| `/api/v1/movers?region=&month=` | Monthly gainers / decliners / most traded |
-| `/api/v1/heatmap?group=&regions=&max=` | Divergence-from-Jita matrix |
-| `/api/v1/arbitrage?from=&to=&mode=instant\|list&tax=&broker=&min_margin=` | Trade opportunities |
-| `/api/v1/crossmarket/gap?typeId=&regionId=&hubId=` · `/api/v1/crossmarket/gaps?regionId=&hubId=&minGap=&limit=` | Region-vs-hub sell-book gaps with fees, liquidity/order confidence; live single lookup, stored ranked list |
-| `/api/v1/system/vulnerability/{id}` · `/api/v1/system/vulnerability?regionId=&minScore=&tier=&limit=` | Live/30-day vulnerability score for one system with MER and Zkill breakdowns, or the stored leaderboard |
-| `/api/v1/prediction/{typeId}/{regionId}` · `/api/v1/predictions?regionId=&minConfidence=&limit=` | 30-day damped-Holt forecast with 80/95% intervals and cross-region gaps; stored top predictions |
-| `/api/v1/index?months=` | Eden Index per region (+ monthly series) |
-| `POST /api/v1/appraisal {text, location, price_percent, refine_yield}` · `POST /api/v1/appraisal/history {text, location, days, price_percent}` | Value a pasted item list at a hub station or region (with refining/compression and stored forecasts), plus totals at every hub · daily value history for the same basket |
-| `/api/v1/regions/trade?period=week\|month\|quarter\|year` | ISK, units and m³ traded per region and in total, money supply and MER trade value |
-| `/api/v1/economics/summary` · `/api/v1/economics/series?dataset=&from=&to=&bucket=day\|month&agg=sum\|avg\|last&metrics=&keys=` | Monthly Economic Report datasets (`money_supply`, `mpd`, `mining_band`, `mining_region`, `moon_class`, `moon_region`, `sinks_faucets`, `commodity_faucets`, `indices`, `region_figures`, `kills_daily`, `kills_region`, `kills_ship`) |
-| `POST /api/v1/types/resolve {text}` | Resolve a CSV / list of item ids or names to market types (used by watchlist import) |
-| `/api/v1/status` | Public data freshness |
-| `/api/v1/tracked` | Site basket (read only) |
+| `GET /healthz` · `GET /api/v1/health` | Readiness/liveness with a 2 s database ping: 200 `{"ok":true,"database":"ok",...}` or 503 when the database is unavailable. `/healthz` is used by Docker/monitors; `/api/v1/health` is the API alias. |
+| `GET /api/v1/status` | Public data freshness (last job successes/next runs, rows, job schedule, Tranquility status); no errors/logs. |
+| `GET /api/v1/market?region=X&category=Y&month=YYYY-MM` | Items under a market group in a region: price, vs Jita, monthly avg, MoM. |
+| `GET /api/v1/groups` · `GET /api/v1/groups/{id}?region=&month=` | Market tree (flat) · group overview. |
+| `GET /api/v1/groups/{id}/trend?region=&months=` | Monthly category price level and region-vs-Jita ratio. |
+| `POST /api/v1/groups/{id}/history` · `POST /api/v1/market/history` | Queue missing trade-history fetches for a group/market page. |
+| `GET /api/v1/regions` · `GET /api/v1/months` | Regions with market stats · months with history. |
+| `GET /api/v1/regions/trade?period=week\|month\|quarter\|year` | ISK, units and m³ traded per region/total, money supply and MER trade value. |
+| `GET /api/v1/types/search?q=` · `GET /api/v1/types?ids=` · `GET /api/v1/types/{id}` | Item search · bulk lookup · details. |
+| `POST /api/v1/types/resolve {text}` · `POST /api/v1/types/details` · `POST /api/v1/types/{id}/details` | Resolve CSV/list names/ids · refresh type details (batched/per type). |
+| `GET /api/v1/types/{id}/compare` | Item across all regions (queues history fetch). |
+| `GET /api/v1/types/{id}/history?regions=&days=` · `POST /api/v1/types/{id}/history {regions}` | Daily trade history (outliers excluded) · queue history fetches. |
+| `GET /api/v1/types/{id}/monthly?regions=` · `GET /api/v1/types/{id}/snapshots?regions=&days=` | Monthly aggregates · daily order-book snapshots. |
+| `GET /api/v1/prices?types=&regions=` | Current order-book stats matrix (`regions` may include hub station ids). |
+| `GET /api/v1/hubs` · `GET /api/v1/movers?region=&month=` | Trade hubs · monthly gainers/decliners/most traded. |
+| `GET /api/v1/heatmap?group=&regions=&max=` · `GET /api/v1/arbitrage?...` | Divergence matrix · trade opportunities (`from`, `to`, `mode=instant\|list`, `tax`, `broker`, `min_margin`). |
+| `GET /api/v1/crossmarket/gap?typeId=&regionId=&hubId=` · `GET /api/v1/crossmarket/gaps?...` | Region-vs-hub sell-book gaps with fees/liquidity/confidence; live lookup and stored ranked list. |
+| `GET /api/v1/system/vulnerability/{id}` · `GET /api/v1/system/vulnerability?...` | Live/30-day vulnerability score with MER/Zkill breakdowns, or stored leaderboard. |
+| `GET /api/v1/prediction/{typeId}/{regionId}` · `GET /api/v1/predictions?...` | 30-day damped-Holt forecast with 80/95% intervals and cross-region gaps; stored predictions. |
+| `GET /api/v1/index?months=&types=` | Eden Index per region (+ monthly series); `types=` up to 200 ids evaluates a custom basket. |
+| `POST /api/v1/appraisal {text, location, price_percent, refine_yield}` · `POST /api/v1/appraisal/history {text, location, days, price_percent}` | Value a pasted item list at a hub/region (with refining/compression and stored forecasts) and hub totals · daily value history. |
+| `GET /api/v1/economics/summary` · `GET /api/v1/economics/series?dataset=&from=&to=&bucket=day\|month&agg=sum\|avg\|last&metrics=&keys=` | MER datasets (`money_supply`, `mpd`, `mining_band`, `mining_region`, `moon_class`, `moon_region`, `sinks_faucets`, `commodity_faucets`, `indices`, `region_figures`, `kills_daily`, `kills_region`, `kills_ship`, `battles`). |
+| `GET /api/v1/tracked` | Site basket (read-only). |
 
-`/api/v1/index` also takes `types=` (up to 200 ids) to evaluate a custom basket instead of the site basket.
+### Contracts
 
-**Admin** endpoints need the session cookie from `POST /api/v1/admin/login {username, password}` or the `EDEN_ADMIN_TOKEN` header: `GET /admin/session`, `POST /admin/logout`, `GET /admin/status`, `GET /admin/logs?q=&limit=`, `POST /admin/jobs/{name}/run`, `POST /tracked {type_id}`, `DELETE /tracked/{id}`, `POST /tracked/import {text, replace}`, and `GET/POST /alerts`, `DELETE /alerts/{id}` (server webhook alerts).
-| `/api/v1/contracts/overview?region=&mode=list\|instant&tax=&broker=` | Contract stats, indexes, distributions, risk/reward points, top opportunities |
-| `/api/v1/contracts/opportunities?region=&type=&min_profit=&min_margin=&max_ttl=&max_risk=&max_cost=&q=&sort=` | Scored contracts (`format=csv` supported) |
-| `/api/v1/contracts/{id}` | One contract with valued lines and liquidation curve |
-| `/api/v1/contracts/index?days=` · `/api/v1/contracts/items?region=&q=` · `/api/v1/contracts/liquidity?region=` | Daily index series · items vs market · time to liquidate |
-| `/api/v1/contracts/config` | Scanner settings and job state |
+| Endpoint | Description |
+|---|---|
+| `GET /api/v1/contracts/config` | Scanner settings and job state. |
+| `GET /api/v1/contracts/overview?region=&mode=list\|instant&tax=&broker=` | Contract stats, indexes, distributions, risk/reward points, top opportunities. |
+| `GET /api/v1/contracts/opportunities?region=&type=&min_profit=&min_margin=&max_ttl=&max_risk=&max_cost=&q=&sort=` | Scored contracts (`format=csv` supported). |
+| `GET /api/v1/contracts/index?days=` · `GET /api/v1/contracts/items?region=&q=` · `GET /api/v1/contracts/liquidity?region=` | Daily index series · items vs market · time to liquidate. |
+| `GET /api/v1/contracts/{id}` | One contract with valued lines and liquidation curve. |
+
+### Industry Intelligence
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/v1/industry/profiles` | Built-in profiles and structure definitions. |
+| `GET /api/v1/industry/overview?region=&profile=&limit=` | SDE/system-index status and top margin/ROI/profit opportunities. |
+| `GET /api/v1/industry/recipes?type_id=&blueprint_id=&activity=` | Stored recipe graph lookup. |
+| `GET /api/v1/industry/items/{type_id}` | Item summary with recipe/industry availability. |
+| `POST /api/v1/industry/cost` · `POST /api/v1/industry/tree` | Cost/margin/time/breakdown result (includes cost tree) · cost tree view; body ≤16 KB with type id, quantity and overrides. |
+| `GET /api/v1/industry/margin?region=&profile=&sort=&limit=&recompute=` | Stored ranked margins/ROI/profit, or recompute on demand. |
+| `GET /api/v1/industry/history?type_id=&region=&profile=&days=&...` | Daily build-cost/margin history from stored snapshots. |
+| `GET /api/v1/industry/forecast?type_id=&region=&profile=&horizon=&...` | Current build cost plus stored price prediction and ±20% input sensitivities. |
+| `POST /api/v1/industry/plan` | Production plan with jobs, shopping list, time, budget/deadline checks. |
+| `GET /api/v1/industry/blueprints/{blueprint_type_id}/bpc-value?...` | Blueprint-copy valuation with ME/TE, runs, research premium and replacement cap. |
+
+**Admin** endpoints (`/api/v1/admin/...`) need the session cookie from
+`POST /api/v1/admin/login {username, password}` or the `EDEN_ADMIN_TOKEN`
+header: `GET /admin/session`, `POST /admin/logout`, `GET /admin/status`,
+`GET /admin/logs?q=&limit=`, `POST /admin/jobs/{name}/run`,
+`POST /tracked`, `DELETE /tracked/{id}`, `POST /tracked/import`,
+`GET/POST /alerts`, `DELETE /alerts/{id}`.
 
 ## Project layout
 
-```
+```text
 backend/
-  cmd/main.go                 entry point (server + CLI flags)
-  internal/config/            env configuration
-  internal/ingestion/         ESI client, rate limiter, ingestion jobs, scheduler, history queue
-  internal/service/           database layer (SQLite/Postgres) and analysis algorithms
-                              (contracts.go + contract_analysis.go: contract storage, valuation, scoring, indexes)
-  internal/api/               REST handlers, middleware, static frontend serving
+  cmd/main.go                 entry point, flags (-run, -print-schema), worker wiring
+  internal/config/            env configuration, strict validation
+  internal/ingestion/         ESI client, rate limiter, SDE/MER/contract/Zkill/industry jobs, scheduler, history queue
+  internal/service/           database layer (SQLite/Postgres), analysis, contracts, industry engine/store, log buffer
+  internal/api/               REST handlers, middleware, auth, static frontend serving
 frontend/src/
   pages/                      Dashboard, MarketBrowser, Item, Compare, Heatmap, Trade, CrossMarket,
-                               Vulnerability, Prediction, Regions, Region, Economics, Watchlist, Alerts,
-                               Appraisal, Status, Admin, About
-  local.js                    browser-only watchlist and price alerts (localStorage)
+                              Vulnerability, Prediction, Regions, Region, Economics, Watchlist, Alerts,
+                              Appraisal, Status, Admin, About
   pages/contracts/            contract mode: Overview, Opportunities, Detail, Items, Liquidity, Couriers
-  components/                 Layout, search, tables, selectors, chart helpers
-database/schema.sql           PostgreSQL schema (auto-applied on startup)
+  pages/industry/             Overview, Calculator, Opportunities, Blueprints, Plans (+ shared helpers)
+  components/                 Layout, search, tables, selectors, IndustryBuildCard, chart helpers
+  local.js                    browser-only watchlist and price alerts (localStorage)
+database/schema.sql           PostgreSQL schema snapshot (auto-applied on startup)
+docs/                         OPERATIONS.md, methodology-industry.md, SECURITY-REVIEW.md, plans/
+.github/                      CI, Dependabot, issue/PR templates, CODEOWNERS
+MER/                          local MER reports (ignored; README tracked)
 ```
+
+### Schema and data tables
+
+The full schema is generated from the Go DDL into `database/schema.sql` and
+applied idempotently on startup for both SQLite and PostgreSQL. Key tables:
+`regions`, `market_groups`, `types`, `type_details`, `market_snapshots`,
+`snapshot_monthly`, `market_history`, `daily_history`, `monthly_history`,
+`mer_series`, `solar_systems`, `contracts`/`contract_items`/`contract_values`,
+`contract_index_daily`, `crossmarket_gaps`, `type_predictions`,
+`system_vulnerability`, `system_zkill`, `alerts`, `tracked_types`,
+`job_runs`, `ingest_errors`, and the Industry Intelligence tables: **`sde_types`, `sde_imports`, `industry_recipe`,
+`industry_recipe_input`, `industry_recipe_skill`, `industry_system_index`,
+`industry_opportunities`**.
 
 ## Tests
 
 ```bash
 cd backend
+go vet ./...
 go test ./...
 cd ../frontend
-npm test       # pure-JS helpers (format, stats) via node --test, no extra deps
+npm test       # pure-JS helper tests via node --test, no extra deps
 npm run lint
 # optionally against PostgreSQL (drops Eden Index tables in that database!):
 EDEN_TEST_PG_DSN="postgres://eden:eden@localhost:5432/eden_test?sslmode=disable" go test ./internal/service/
 ```
 
+CI also runs `govulncheck ./...`, `npm audit --omit=dev --audit-level=high`,
+the schema drift check, Compose config validation and the Docker build.
+
 ## Notes & limitations
 
-- **PLEX** trades on CCP's global PLEX market (ESI region `19000001`), not on regional order books. Eden Index now seeds that market as a region, tracks PLEX as an item, and values it through the normal item, history, forecast and appraisal endpoints. The Regions tab reports a Non-PLEX trade total so the global PLEX book does not distort regional comparisons.
-- Only **public** data is used. Orders inside private citadels are not visible to ESI's public endpoints.
-- Region-wide comparisons aggregate all stations in a region. The five empire hub stations are additionally tracked at station level.
-- **Contracts**: only public contracts are visible without login (no character, corporation or alliance-only contracts). Courier routes to or from player structures cannot be resolved, and auctions are valued at their buyout, or at the starting bid when there is none (current bids need no login but are not fetched yet).
+- **PLEX** trades on CCP's global PLEX market (ESI region `19000001`), not
+  regional order books. Eden Index seeds it as a region, tracks PLEX as an item,
+  values it through the normal endpoints, and reports Non-PLEX trade totals so
+  the global book does not distort regional comparisons.
+- Only **public** data is used. Orders inside private citadels are not visible
+  to ESI public endpoints.
+- Region-wide comparisons aggregate all stations in a region; the five empire
+  hub stations are additionally tracked at station level.
+- **Contracts**: only public contracts are visible without login (no
+  character/corporation/alliance-only contracts). Courier routes to/from player
+  structures cannot be resolved; auctions are valued at buyout or starting bid
+  when there is none (bids are not fetched yet).
+- **Industry**: results depend on the imported SDE version, stored order-book
+  snapshots, CCP global prices and profile assumptions. Formulas, SCI fallback,
+  invention per-success amortization and the BPC model are documented in
+  [docs/methodology-industry.md](docs/methodology-industry.md). This is not
+  financial advice; verify in game.
+- **Provider mirrors**: Major data is from public ESI, EVE Ref mirrors (MER and
+  SDE), Zkillboard and the operator's own snapshots. Attribution and terms are
+  in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Operations, backup and local cleanup
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the runbook: health checks,
+jobs/cadence, SQLite/PostgreSQL backup and restore, WAL checkpoint/VACUUM
+guidance, retention, release/security checklists and workspace hygiene.
+
+Highlights for local workspaces:
+
+- **Never delete a SQLite `-wal` file** without stopping the writer and
+  checkpointing or confirming a complete backup; back up the main `.db` and
+  any `-wal`/`-shm` sidecars consistently (or use SQLite `.backup`/`pg_dump`).
+  Verify backups with `PRAGMA integrity_check` / a test restore.
+- The audit found ignored local artifacts in this workspace (not tracked):
+  the active `backend/eden-index.db` (~968 MB), an older `data/eden-index.db`
+  (~512 MB), old binaries (`backend/eden-index.exe`,
+  `backend/eden-index.old.exe`), MER archives (~650 MB including a duplicate
+  `EVEOnline_MER_202609 (1).zip`) and `node_modules`/`dist`. The importer reads
+  extracted MER folders, not local ZIPs; after verifying the active DB and
+  needed extracted months, dedupe/archive old ZIPs, stale DBs and unused
+  binaries. Do not delete working files blindly; see OPERATIONS.md for steps.
 
 ## Deploying publicly
 
-1. `cp .env.example .env` and set at least `EDEN_ADMIN_PASSWORD` (long and random) and `EDEN_USER_AGENT` (your contact info).
-2. Put a TLS-terminating reverse proxy in front. For example, with Caddy:
+1. `cp .env.example .env` and set at least `EDEN_ADMIN_PASSWORD` (long and
+   random) and `EDEN_USER_AGENT` (your real contact).
+2. Put a TLS-terminating reverse proxy in front, for example Caddy:
    ```
    eden.example.com {
        reverse_proxy 127.0.0.1:8080
    }
    ```
-   Then set `EDEN_BIND=127.0.0.1` and `EDEN_TRUST_PROXY=1` in `.env`. The app is then only reachable through the proxy and sees real client IPs.
-3. `docker compose up -d --build`. The container runs as a non-root user with a read-only root filesystem, no Linux capabilities, a memory limit and a health check.
+   For Compose set `EDEN_BIND=127.0.0.1` and `EDEN_TRUST_PROXY=1` in `.env`
+   (native: `EDEN_LISTEN=127.0.0.1:8080` and `EDEN_TRUST_PROXY=1`). The app is
+   only reachable through the proxy and sees real client IPs.
+3. `docker compose up -d --build` (add `--profile postgres` with the DB env
+   lines above for PostgreSQL). The container runs as non-root with a read-only
+   root filesystem, no Linux capabilities, memory/PID limits and a
+   `/healthz`-based healthcheck that treats HTTP errors/503 as unhealthy.
 4. Sign in at `https://eden.example.com/admin`.
-5. Back up the `eden-data` volume (SQLite) or the Postgres volume.
+5. Back up the `eden-data` volume (SQLite) or the `eden-pg` volume/PostgreSQL
+   with `pg_dump`; test a restore periodically.
+6. Follow [docs/OPERATIONS.md](docs/OPERATIONS.md) and
+   [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 
-See [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) for the threat assessment and [SECURITY.md](SECURITY.md) for how to report vulnerabilities.
+Report vulnerabilities per [SECURITY.md](SECURITY.md).
 
 ## Privacy
 
-Visitors have no accounts. Watchlists, price alerts, appraisal text, dashboard layouts and menu selections are stored in the visitor's own browser (localStorage) and never sent to the server. The server logs request paths, status codes and client IPs for slow or failed API calls, and uses client IPs for rate limiting.
+Visitors have no accounts. Watchlists, price alerts, appraisal history,
+dashboard layouts, theme and menu selections are stored in the visitor's own
+browser (localStorage); the server keeps no visitor profiles. Browser actions
+send the minimum needed to compute a response (item ids/quantities, appraisal
+text, contract/watchlist filters) to the public API; appraisals and plan inputs
+are not logged or persisted as visitor data. Access logs record method, full
+request URI, status and duration for slow (>500 ms) or failed API calls without
+client IPs; client IPs are used for rate limiting, and admin login attempts
+log IP/username in the admin log. See [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 
-## License & credits
+## License, attribution and disclaimers
 
-Eden Index is free, open source software under the [MIT License](LICENSE). Vibecoded by [Larrett G Yassavi](https://evewho.com/character/2112358875) using various AI software and tools.
+Eden Index is free, open-source software under the [MIT License](LICENSE).
+Vibecoded by [Larrett G Yassavi](https://evewho.com/character/2112358875) using
+various AI software and tools.
 
-EVE Online and all related names, logos and materials are trademarks and intellectual property of Fenris Creations (FC) and of CCP hf. (CCP Games, originally Crowd Control Productions), as the company was known before it became Fenris Creations. Eden Index is not affiliated with or endorsed by Fenris Creations or CCP.
+EVE Online and all related names, logos and materials are trademarks and
+intellectual property of Fenris Creations (FC) and of CCP hf. (CCP Games,
+originally Crowd Control Productions). Eden Index is an unofficial fan project,
+not affiliated with, sponsored or endorsed by Fenris Creations or CCP, and is
+not responsible for its content or use.
+
+Data and upstream credits (full details in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
+
+- **EVE Swagger Interface (ESI)** and **images.evetech.net** — public game
+  data and item images from FC/CCP (<https://developers.eveonline.com/>).
+- **EVE Ref** (<https://everef.net/>, data at <https://data.everef.net/>) —
+  mirrors of the CCP/Fenris Creations **Static Data Export (SDE)** JSONL
+  archive and **Monthly Economic Report (MER)** archives.
+- **Zkillboard** (<https://zkillboard.com/>) — public system killboard
+  aggregates used for optional System Threat enrichment.
+- **EVE Contract Radar** — upstream inspiration for contract-mode valuation,
+  risk and opportunity scoring; see notices for license/credit notes.
+- Open-source dependencies listed in `backend/go.mod` and
+  `frontend/package.json` (React, Vite, Recharts, `pgx`, `modernc.org/sqlite`,
+  etc.).

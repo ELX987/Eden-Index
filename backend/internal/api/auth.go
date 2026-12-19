@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"eden-index/internal/textutil"
 )
 
 // Admin authentication: a username/password login (EDEN_ADMIN_USER /
@@ -24,8 +28,10 @@ const (
 	sessionTTL    = 12 * time.Hour
 	maxSessions   = 64
 
-	loginMaxFails = 5                // failures per client before lockout
-	loginLockout  = 15 * time.Minute // lockout duration
+	loginMaxFails   = 5                // failures per client before lockout
+	loginLockout    = 15 * time.Minute // lockout duration
+	loginFailTTL    = time.Hour        // forget per-IP failure state after this idle time
+	maxLoginFailIPs = 2048             // hard cap on tracked client IPs (memory bound)
 )
 
 type adminAuth struct {
@@ -33,9 +39,10 @@ type adminAuth struct {
 	password string
 	token    string
 
-	mu       sync.Mutex
-	sessions map[string]time.Time // session id -> expiry
-	fails    map[string]*loginFails
+	mu        sync.Mutex
+	sessions  map[string]time.Time // session id -> expiry
+	fails     map[string]*loginFails
+	failSwept time.Time
 }
 
 type loginFails struct {
@@ -121,10 +128,35 @@ func (a *adminAuth) endSession(id string) {
 	a.mu.Unlock()
 }
 
+// sweepFailsLocked expires idle per-IP failure entries and evicts the oldest
+// entry if the map is full. Callers must hold a.mu.
+func (a *adminAuth) sweepFailsLocked(now time.Time) {
+	if now.Sub(a.failSwept) < time.Minute && len(a.fails) < maxLoginFailIPs {
+		return
+	}
+	for k, f := range a.fails {
+		if now.Sub(f.last) > loginFailTTL {
+			delete(a.fails, k)
+		}
+	}
+	a.failSwept = now
+	for len(a.fails) >= maxLoginFailIPs {
+		var oldest string
+		var oldestLast time.Time
+		for k, f := range a.fails {
+			if oldest == "" || f.last.Before(oldestLast) {
+				oldest, oldestLast = k, f.last
+			}
+		}
+		delete(a.fails, oldest)
+	}
+}
+
 // locked reports whether ip is in a login lockout.
 func (a *adminAuth) locked(ip string) (bool, time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.sweepFailsLocked(time.Now())
 	f := a.fails[ip]
 	if f == nil {
 		return false, 0
@@ -138,12 +170,11 @@ func (a *adminAuth) locked(ip string) (bool, time.Duration) {
 func (a *adminAuth) recordFail(ip string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := time.Now()
-	for k, f := range a.fails {
-		if now.Sub(f.last) > time.Hour {
-			delete(a.fails, k)
-		}
+	if a.fails == nil {
+		a.fails = map[string]*loginFails{}
 	}
+	now := time.Now()
+	a.sweepFailsLocked(now)
 	f := a.fails[ip]
 	if f == nil || now.Sub(f.last) > loginLockout {
 		f = &loginFails{}
@@ -185,6 +216,10 @@ func (s *Server) tokenAuth(r *http.Request) bool {
 
 // admin guards an endpoint: it needs an admin session or the admin token.
 // Cookie-authenticated state changes must also come from this site (CSRF).
+// Requests authenticated with the static X-Admin-Token / Authorization Bearer
+// token are exempt from the Origin check: browsers do not attach that header
+// automatically, so cross-site pages cannot forge a token-authenticated
+// request without already knowing the secret token.
 func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.isAdmin(r) {
@@ -223,7 +258,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := s.clientIP(r)
 	if locked, d := s.auth.locked(ip); locked {
-		w.Header().Set("Retry-After", strings.TrimSuffix(d.Round(time.Second).String(), "s"))
+		secs := int(math.Ceil(d.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		writeErr(w, http.StatusTooManyRequests, "too many failed logins, try again later")
 		return
 	}
@@ -269,16 +308,8 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-// TruncateForLog keeps attacker-supplied strings short and on one line.
+// TruncateForLog keeps attacker-supplied strings short, on one line, and
+// valid UTF-8 when truncated.
 func TruncateForLog(v string) string {
-	v = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '?'
-		}
-		return r
-	}, v)
-	if len(v) > 40 {
-		v = v[:40] + "…"
-	}
-	return v
+	return textutil.SanitizeLog(v, 40)
 }

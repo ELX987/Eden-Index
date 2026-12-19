@@ -52,30 +52,30 @@ export default function Alerts() {
       <div className="page-head">
         <div>
           <h1>Price alerts</h1>
-          <p>Alerts are stored only in this browser. They are checked against the latest public order books while Eden Index is open in a tab (order books refresh hourly). An alert fires when its condition becomes true and re-arms once it goes false again.</p>
+          <p>Alerts are stored only in this browser. Only the alerted item type IDs are sent to the Eden Index server in public price requests; no account, name or note is uploaded. They are checked against the latest public order books while Eden Index is open in a tab (order books refresh hourly). One tab at a time checks and notifies. An alert fires when its condition becomes true and re-arms once it goes false again.</p>
         </div>
       </div>
-      <Card title="New alert" actions={perm === 'default' && <button className="ghost small" onClick={() => Notification.requestPermission().then(setPerm)}>Enable desktop notifications</button>}>
+      <Card title="New alert" actions={perm === 'default' && <button type="button" className="ghost small" onClick={() => Notification.requestPermission().then(setPerm)}>Enable desktop notifications</button>}>
         <div className="controls">
           <div style={{ minWidth: 280, flex: 1 }}>
             {typeId ? (
               <div className="row">
                 <TypeIcon id={typeId} size={24} />
                 <b style={{ color: 'var(--text-primary)' }}>{names[typeId] ?? `#${typeId}`}</b>
-                <button className="ghost small" onClick={() => setTypeId(null)}>change</button>
+                <button type="button" className="ghost small" onClick={() => setTypeId(null)}>change</button>
               </div>
             ) : <TypeSearch placeholder="Item…" onSelect={(t) => setTypeId(t.type_id)} />}
           </div>
           <RegionSelect label="Where" regions={regions} hubs={hubs} value={form.location_id} onChange={(v) => v && setForm({ ...form, location_id: v })} />
-          <label className="field">Price<Seg value={form.metric} onChange={(v) => setForm({ ...form, metric: v })} options={ALERT_METRICS} /></label>
-          <label className="field">When<Seg value={form.op} onChange={(v) => setForm({ ...form, op: v })} options={[['below', 'drops to/below'], ['above', 'rises to/above']]} /></label>
+            <div className="field"><span>Price</span><Seg value={form.metric} onChange={(v) => setForm({ ...form, metric: v })} options={ALERT_METRICS} /></div>
+            <div className="field"><span>When</span><Seg value={form.op} onChange={(v) => setForm({ ...form, op: v })} options={[['below', 'drops to/below'], ['above', 'rises to/above']]} /></div>
           <label className="field" title="Accepts 1.5b, 700m, 25k or plain numbers">Threshold (ISK)<input inputMode="decimal" value={form.threshold} placeholder="e.g. 700m" onChange={(e) => setForm({ ...form, threshold: e.target.value })} style={{ width: 140 }} aria-invalid={form.threshold !== '' && !validThreshold} /><span className="small" style={{ color: form.threshold && !validThreshold ? 'var(--bad)' : undefined }}>{form.threshold ? (validThreshold ? iskFull(threshold) : 'not a number') : ' '}</span></label>
           <label className="field">Note<input value={form.note} maxLength={200} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="optional" /></label>
-          <button className="primary" style={{ alignSelf: 'flex-end' }} disabled={!validThreshold} onClick={create}>Create alert</button>
+          <button type="button" className="primary" style={{ alignSelf: 'flex-end' }} disabled={!validThreshold} onClick={create}>Create alert</button>
         </div>
       </Card>
       <ErrorBox error={err} />
-      <Card title={`${list.length} alerts`} actions={<button className="ghost small" disabled={checking || !list.length} onClick={() => check(false)}>{checking ? 'Checking…' : 'Check now'}</button>}>
+      <Card title={`${list.length} alerts`} actions={<button type="button" className="ghost small" disabled={checking || !list.length} onClick={() => check(false)}>{checking ? 'Checking…' : 'Check now'}</button>}>
         <SortTable
           rows={list}
           rowKey={(a) => a.id}
@@ -89,7 +89,7 @@ export default function Alerts() {
             { key: 'triggered', label: 'Status', value: (a) => (a.triggered ? 1 : 0), render: (a) => a.triggered ? <span className="pill ok">🔔 triggered {ago(a.triggered_at)}</span> : <span className="pill">watching</span> },
             { key: 'note', label: 'Note', render: (a) => <span className="muted small">{a.note}</span> },
             { key: 'checked_at', label: 'Checked', render: (a) => <span className="muted">{ago(a.checked_at)}</span> },
-            { key: 'x', label: '', sortable: false, render: (a) => <button className="ghost small" onClick={() => remove(a.id)}>Delete</button> },
+            { key: 'x', label: '', sortable: false, render: (a) => <button type="button" className="ghost small" onClick={() => remove(a.id)}>Delete</button> },
           ]}
         />
       </Card>

@@ -1,15 +1,22 @@
 # Local data, databases and logs
 data/
 *.db
+*.db-journal
 *.db-shm
 *.db-wal
+*.db-wal2
 *.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
 *.log
 logs/
+server.log
 
 # Build output
 backend/eden-index
 backend/*.exe
+*.exe
 frontend/dist/
 node_modules/
 
@@ -28,6 +35,16 @@ node_modules/
 Thumbs.db
 .claude/settings.local.json
 
-# Extracted Monthly Economic Reports (large; see MER/README.md)
+# Extracted or archived Monthly Economic Reports (large; see MER/README.md)
 MER/*
 !MER/README.md
+MER/**/*.zip
+MER/**/*.ZIP
+
+# Static Data Export downloads / caches (large, re-downloadable)
+sde/
+SDE/
+sde-cache/
+*.jsonl.zip
+*.jsonl.zip.tmp
+eden-index-sde-*.zip

@@ -1,9 +1,11 @@
+import { useMemo } from 'react'
 import { api, csvUrl } from '../../api.js'
 import { useApi, usePersistentState } from '../../hooks.js'
 import { isk, num } from '../../format.js'
 import { Card, ErrorBox, Loading, Seg } from '../../components/ui.jsx'
 import { ContractRegionSelect, OpportunityTable, ParamsBar } from '../../components/contracts.jsx'
 import { apiParams, useContractParams } from '../../contracts.js'
+import { OPPORTUNITY_SORTS, opportunitySort, opportunitySortForColumn } from '../../contractsLogic.js'
 
 const DEFAULTS = { region: 0, type: 'item_exchange,auction', minProfit: 1e6, minMargin: 5, maxTTL: 30, maxRisk: 60, maxCost: 0, q: '', sort: 'score' }
 
@@ -22,8 +24,14 @@ export default function ContractOpportunities() {
     ...apiParams(params), region: f.region || undefined, type: f.type, min_profit: f.minProfit || undefined, min_margin: f.minMargin || undefined,
     max_ttl: f.maxTTL || undefined, max_risk: f.maxRisk || undefined, max_cost: f.maxCost || undefined, q: f.q || undefined, sort: f.sort, limit: 1000,
   }
-  const opp = useApi(() => api.contracts.opportunities(query), [JSON.stringify(query)])
+  const opp = useApi((signal) => api.contracts.opportunities(query, signal), [JSON.stringify(query)])
   const rows = opp.data?.rows ?? []
+  const sortMap = useMemo(() => Object.fromEntries(OPPORTUNITY_SORTS.map((s) => [s.column, s.value])), [])
+  const sortInfo = opportunitySort(f.sort)
+  const onSortChange = (column) => {
+    const next = opportunitySortForColumn(column)
+    if (next && next !== f.sort) setF({ ...f, sort: next })
+  }
 
   return (
     <>
@@ -32,15 +40,15 @@ export default function ContractOpportunities() {
           <h1>Contract opportunities</h1>
           <p>Item exchanges and auctions whose items are worth more at Jita than the asking price, after sales tax{params.mode === 'list' ? ' and broker fee' : ''}. Time to sell assumes you capture a fifth of Jita&apos;s daily volume; “Profit @1σ” subtracts a one-sigma price drop over that time.</p>
         </div>
-        <a href={csvUrl('/contracts/opportunities', query)} download><button type="button">Export CSV</button></a>
+        <a className="btn-link" href={csvUrl('/contracts/opportunities', query)} download>Export CSV</a>
       </div>
 
       <Card>
         <div className="controls" style={{ alignItems: 'flex-end' }}>
           <ContractRegionSelect value={f.region} onChange={set('region')} />
-          <label className="field">Contract type
+          <div className="field"><span>Contract type</span>
             <Seg value={f.type} onChange={set('type')} options={[['item_exchange,auction', 'Both'], ['item_exchange', 'Item exchange'], ['auction', 'Auctions']]} />
-          </label>
+          </div>
           <ISKField label="Min net profit" value={f.minProfit} onChange={set('minProfit')} />
           <NumField label="Min margin %" value={f.minMargin} onChange={set('minMargin')} />
           <NumField label="Max days to sell" value={f.maxTTL} onChange={set('maxTTL')} title="0 = any" />
@@ -48,13 +56,7 @@ export default function ContractOpportunities() {
           <ISKField label="Max cost" value={f.maxCost} onChange={set('maxCost')} />
           <label className="field">Sort
             <select value={f.sort} onChange={(e) => set('sort')(e.target.value)}>
-              <option value="score">Score</option>
-              <option value="profit">Net profit</option>
-              <option value="risk_adjusted">Profit @1σ</option>
-              <option value="margin">Margin</option>
-              <option value="ttl">Fastest to sell</option>
-              <option value="expires">Ending soonest</option>
-              <option value="value">Jita value</option>
+              {OPPORTUNITY_SORTS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
             </select>
           </label>
           <label className="field">Search
@@ -68,7 +70,10 @@ export default function ContractOpportunities() {
       <ErrorBox error={opp.error} />
       <Card title={opp.data ? `${num(opp.data.total)} contracts` : 'Contracts'}
         subtitle={opp.data ? `${rows.length < opp.data.total ? `Showing the first ${rows.length}. ` : ''}Total net profit ${isk(rows.reduce((s, o) => s + Math.max(o.net_profit ?? 0, 0), 0))} ISK.` : ''}>
-        {opp.loading && !opp.data ? <Loading /> : <OpportunityTable rows={rows} initialSort={f.sort === 'profit' ? 'net_profit' : f.sort === 'margin' ? 'margin_pct' : 'score'} />}
+        {opp.loading && !opp.data ? <Loading /> : (
+          <OpportunityTable rows={rows} sortKey={sortInfo.column} sortDir={sortInfo.dir}
+            onSortChange={onSortChange} serverSortMap={sortMap} />
+        )}
       </Card>
     </>
   )

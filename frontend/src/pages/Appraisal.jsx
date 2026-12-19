@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Line, LineChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api.js'
 import { useHubs, usePersistentState, useRegions } from '../hooks.js'
 import { isk, iskFull, num, pct, SERIES } from '../format.js'
 import { Card, ChartTooltip, Delta, Empty, ErrorBox, Loading, Price, RegionSelect, Seg, SortTable, Stat, TypeLink } from '../components/ui.jsx'
-import { toast } from '../toast.js'
+import { copyText } from '../clipboard.js'
+import { appraisalTooLarge, formatBytes, MAX_APPRAISAL_BYTES, textBytes } from '../appraisal.js'
 
 const EXAMPLE = `Tritanium\t100,000
 Pyerite\t40,000
@@ -29,17 +30,44 @@ export default function Appraisal() {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const [basis, setBasis] = usePersistentState('appraisal.basis', 'buy')
+  const runSeq = useRef(0)
+  const runAbort = useRef(null)
+  const bytes = textBytes(text)
+  const tooLarge = appraisalTooLarge(text)
+
+  useEffect(() => () => {
+    runSeq.current += 1
+    runAbort.current?.abort()
+  }, [])
 
   const run = async (loc = location) => {
     if (!text.trim()) return
+    if (appraisalTooLarge(text)) {
+      setErr(new Error(`Items text is too large (${formatBytes(textBytes(text))}). The limit is ${formatBytes(MAX_APPRAISAL_BYTES)} (256 KB).`))
+      return
+    }
+    runSeq.current += 1
+    const seq = runSeq.current
+    runAbort.current?.abort()
+    const ctrl = new AbortController()
+    runAbort.current = ctrl
     setBusy(true); setErr(null)
     const opt = { price_percent: Number(percent) || 100, refine_yield: Number(yieldPct) || 50 }
     try {
-      const r = await api.appraisal(text, loc, opt)
+      const r = await api.appraisal(text, loc, opt, ctrl.signal)
+      if (seq !== runSeq.current) return
       setRes(r)
       setHistory({ loading: true, data: null, error: null })
       setLastRun({ text, location: loc, percent: r.price_percent ?? opt.price_percent })
-    } catch (e) { setErr(e) } finally { setBusy(false) }
+    } catch (e) {
+      if (seq !== runSeq.current || e?.name === 'AbortError') return
+      setErr(e)
+    } finally {
+      if (seq === runSeq.current) {
+        setBusy(false)
+        if (runAbort.current === ctrl) runAbort.current = null
+      }
+    }
   }
 
   const changeDays = (days) => {
@@ -49,18 +77,24 @@ export default function Appraisal() {
 
   useEffect(() => {
     if (!lastRun) return undefined
+    const ctrl = new AbortController()
     let cancelled = false
-    api.appraisalHistory(lastRun.text, lastRun.location, { days: historyDays, price_percent: lastRun.percent })
+    api.appraisalHistory(lastRun.text, lastRun.location, { days: historyDays, price_percent: lastRun.percent }, ctrl.signal)
       .then((data) => { if (!cancelled) setHistory({ loading: false, data, error: null }) })
-      .catch((e) => { if (!cancelled) setHistory({ loading: false, data: null, error: e }) })
-    return () => { cancelled = true }
+      .catch((e) => {
+        if (!cancelled && e?.name !== 'AbortError') setHistory({ loading: false, data: null, error: e })
+      })
+    return () => { cancelled = true; ctrl.abort() }
   }, [lastRun, historyDays])
 
   const clear = () => {
-    setText(''); setRes(null); setLastRun(null); setHistory({ loading: false, data: null, error: null })
+    runSeq.current += 1
+    runAbort.current?.abort()
+    runAbort.current = null
+    setText(''); setRes(null); setLastRun(null); setHistory({ loading: false, data: null, error: null }); setErr(null); setBusy(false)
   }
   const locName = (id) => hubs.find((h) => h.station_id === id)?.short ?? regions.find((r) => r.region_id === id)?.name ?? `#${id}`
-  const copy = (v) => navigator.clipboard?.writeText(String(Math.round(v))).then(() => toast(`Copied ${iskFull(Math.round(v))}`))
+  const copy = (v) => copyText(Math.round(v), `Copied ${iskFull(Math.round(v))}`)
 
   const hubMax = Math.max(1, ...(res?.hubs ?? []).map((h) => h[basis]))
   const bestHub = res?.hubs?.reduce((a, h) => (!a || h[basis] > a[basis] ? h : a), null)
@@ -77,7 +111,7 @@ export default function Appraisal() {
       </div>
 
       <div className="appraisal-grid">
-        <Card title="Items" actions={<button className="ghost small" onClick={() => setText(EXAMPLE)}>Example</button>}>
+        <Card title="Items" actions={<button type="button" className="ghost small" onClick={() => setText(EXAMPLE)}>Example</button>}>
           <textarea
             rows={14}
             value={text}
@@ -85,8 +119,14 @@ export default function Appraisal() {
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run() } }}
             placeholder={'Tritanium\t1000\nPyerite x500\n[Rifter, My fit]\n…'}
             aria-label="Items to appraise"
+            aria-invalid={tooLarge}
+            aria-describedby="appraisal-size"
             spellCheck={false}
           />
+          <div className="row spread small" id="appraisal-size" style={{ marginTop: 6 }}>
+            <span className="muted">{formatBytes(bytes)} / {formatBytes(MAX_APPRAISAL_BYTES)} limit</span>
+            {tooLarge && <span role="alert" style={{ color: 'var(--bad)' }}>Too large by {formatBytes(bytes - MAX_APPRAISAL_BYTES)}; shorten the list before appraising.</span>}
+          </div>
           <div className="row" style={{ marginTop: 10 }}>
             <RegionSelect regions={regions} hubs={hubs} value={location} onChange={(v) => { if (v) { setLocation(v); if (res) run(v) } }} />
             <label className="field">Price %
@@ -95,8 +135,8 @@ export default function Appraisal() {
             <label className="field">Refine yield %
               <input type="number" min="1" max="100" step="1" value={yieldPct} onChange={(e) => setYieldPct(Number(e.target.value))} aria-label="Refine yield percentage" />
             </label>
-            <button className="primary" disabled={busy || !text.trim()} onClick={() => run()}>{busy ? 'Appraising…' : 'Appraise'}</button>
-            {text && <button className="ghost" onClick={clear}>Clear</button>}
+            <button type="button" className="primary" disabled={busy || !text.trim() || tooLarge} onClick={() => run()}>{busy ? 'Appraising…' : 'Appraise'}</button>
+            {text && <button type="button" className="ghost" onClick={clear}>Clear</button>}
             <span className="small muted">Ctrl+Enter</span>
           </div>
         </Card>
@@ -108,9 +148,9 @@ export default function Appraisal() {
           {res && (
             <>
               <div className="grid grid-4">
-                <Stat label={`Sell value · ${locName(res.location_id)}`} value={<span className="price" onClick={() => copy(res.totals.sell)} title="Click to copy">{isk(res.totals.sell)}</span>} sub={`qty × robust sell price (p5) at ${res.price_percent}%`} />
-                <Stat label="Instant-sell value" value={<span className="price" onClick={() => copy(res.totals.buy)} title="Click to copy">{isk(res.totals.buy)}</span>} sub="qty × best buy order" />
-                <Stat label="Forecast sell" value={res.totals.predicted_sell > 0 ? <span className="price" onClick={() => copy(res.totals.predicted_sell)} title="Click to copy">{isk(res.totals.predicted_sell)}</span> : '—'} sub="30-day stored forecast" />
+                <Stat label={`Sell value · ${locName(res.location_id)}`} value={<button type="button" className="price price-btn" onClick={() => copy(res.totals.sell)} title="Click to copy" aria-label="Copy sell value">{isk(res.totals.sell)}</button>} sub={`qty × robust sell price (p5) at ${res.price_percent}%`} />
+                <Stat label="Instant-sell value" value={<button type="button" className="price price-btn" onClick={() => copy(res.totals.buy)} title="Click to copy" aria-label="Copy instant-sell value">{isk(res.totals.buy)}</button>} sub="qty × best buy order" />
+                <Stat label="Forecast sell" value={res.totals.predicted_sell > 0 ? <button type="button" className="price price-btn" onClick={() => copy(res.totals.predicted_sell)} title="Click to copy" aria-label="Copy forecast sell value">{isk(res.totals.predicted_sell)}</button> : '—'} sub="30-day stored forecast" />
                 <Stat label="Forecast vs now" value={res.totals.predicted_sell > 0 ? <Delta value={res.totals.forecast_gain_pct} goodUp /> : '—'} sub="predicted sell total vs current" />
                 <Stat label="Volume" value={`${num(res.volume_m3)} m³`} sub="packaged, where known" />
                 <Stat label="Items" value={res.items.length} sub={res.unknown.length ? `${res.unknown.length} not recognised` : res.totals.missing ? `${res.totals.missing} without sell orders here` : 'all priced'} />
@@ -141,7 +181,7 @@ export default function Appraisal() {
           actions={<Seg value={historyDays} onChange={changeDays} options={[[30, '30d'], [90, '90d'], [365, '365d']]} />}
         >
           {history.loading && <Loading label="Loading history…" />}
-          {!history.loading && history.error && <Empty>History is unavailable for this basket right now.</Empty>}
+          {!history.loading && history.error && <ErrorBox error={history.error} />}
           {!history.loading && !history.error && points.length === 0 && <Empty>No trade history is stored for these items at this location yet.</Empty>}
           {!history.loading && points.length > 0 && (
             <ResponsiveContainer width="100%" height={280}>

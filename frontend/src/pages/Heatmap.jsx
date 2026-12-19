@@ -116,7 +116,7 @@ export default function Heatmap() {
       <Card>
         <div className="controls">
           <GroupPicker value={group} onChange={(g) => setParams({ group: String(g) })} />
-          <label className="field">Items<Seg value={max} onChange={setMax} options={[['20', '20'], ['40', '40'], ['80', '80']]} /></label>
+            <div className="field"><span>Items</span><Seg value={max} onChange={setMax} options={[['20', '20'], ['40', '40'], ['80', '80']]} /></div>
           <label className="field heat-span">
             <span>Colour scale <span className="heat-span-value">±{spanValue}%</span></span>
             <input
@@ -132,7 +132,7 @@ export default function Heatmap() {
           </label>
           <div className="row small muted" style={{ marginLeft: 'auto' }}>
             <span>cheaper</span>
-            {[-1, -0.5, 0, 0.5, 1].map((t) => <span key={t} className="swatch" style={{ background: divergeColor(t * spanValue, spanValue), width: 22 }} />)}
+            {[-1, -0.5, 0, 0.5, 1].map((t) => <span key={t} className="swatch" style={{ background: divergeColor(t * spanValue, spanValue), width: 22 }} aria-hidden="true" />)}
             <span>pricier</span>
           </div>
         </div>
@@ -209,7 +209,8 @@ export default function Heatmap() {
                       <td className="num">{isk(dRefPrices[i])}</td>
                       {(dCells[i] ?? []).map((v, j) => (
                         <td key={j} className="cell" style={{ background: divergeColor(v, spanValue), color: v == null ? 'var(--text-muted)' : Math.abs(v) > spanValue * 0.55 ? '#fff' : 'var(--text-primary)' }}
-                          title={`${t.name} in ${dRegions[j]?.name}: ${v == null ? 'not listed' : pct(v) + ' vs Jita (' + isk(dRefPrices[i] * (1 + v / 100)) + ')'}`}>
+                          title={`${t.name} in ${dRegions[j]?.name}: ${v == null ? 'not listed' : pct(v) + ' vs Jita (' + isk(dRefPrices[i] * (1 + v / 100)) + ')'}`}
+                          aria-label={`${t.name} in ${dRegions[j]?.name}: ${v == null ? 'not listed' : pct(v) + ' vs Jita'}`}>
                           {v == null ? '·' : `${v > 0 ? '+' : ''}${v.toFixed(0)}%`}
                         </td>
                       ))}
@@ -219,7 +220,8 @@ export default function Heatmap() {
                     <td className="name"><b>Median</b></td>
                     <td />
                     {dRegionMedian.map((v, j) => (
-                      <td key={j} className="cell" style={{ background: divergeColor(v, spanValue), color: 'var(--text-primary)', fontWeight: 700 }}>{v == null ? '·' : `${v > 0 ? '+' : ''}${v.toFixed(0)}%`}</td>
+                      <td key={j} className="cell" style={{ background: divergeColor(v, spanValue), color: 'var(--text-primary)', fontWeight: 700 }}
+                        aria-label={`${dRegions[j]?.name} median: ${v == null ? 'not listed' : pct(v) + ' vs Jita'}`}>{v == null ? '·' : `${v > 0 ? '+' : ''}${v.toFixed(0)}%`}</td>
                     ))}
                   </tr>
                   <tr>

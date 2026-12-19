@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,8 @@ const (
 	JobCrossmarket = "crossmarket"
 	JobPrediction  = "prediction"
 	JobZkill       = "zkill"
+	JobIndustry    = "industry"
+	JobSDE         = "sde"
 )
 
 // JobInfo describes a scheduled job for the status API.
@@ -69,7 +72,18 @@ type Worker struct {
 	order          []string
 	staticReady    chan struct{}
 	staticOnce     sync.Once
+
+	started  atomic.Bool
+	lifeMu   sync.Mutex
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	dbMu     sync.RWMutex
+	dbClosed bool
+	activeMu sync.Mutex
+	active   map[int64]bool
 }
+
+var errWorkerStopped = errors.New("worker stopped")
 
 // Options configures job intervals.
 type Options struct {
@@ -88,6 +102,10 @@ type Options struct {
 
 	Zkill      *ZkillClient // nil disables external Zkillboard enrichment
 	ZkillLimit int          // systems refreshed per Zkillboard run (0 = off)
+
+	SDE              *SDEImporter // nil disables static-data recipe import
+	IndustryRegions  []int
+	IndustryProfiles []string
 }
 
 func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
@@ -100,6 +118,7 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 		zkillLimit:     opt.ZkillLimit,
 		jobs:           map[string]*job{},
 		staticReady:    make(chan struct{}),
+		active:         map[int64]bool{},
 	}
 	w.History = newHistoryQueue(ing, max(opt.HistoryWorkers, 1))
 	w.add(JobStatic, opt.StaticInterval, ing.RunStatic)
@@ -110,22 +129,20 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 		w.CheckAlerts(ctx, rep)
 		// The sweep picks items from the fresh order books; it skips histories
 		// that are already current, so running it after every refresh is cheap.
-		if _, ok := w.jobs[JobSweep]; ok {
-			_ = w.Trigger(JobSweep)
+		if sj, ok := w.jobs[JobSweep]; ok {
+			if w.started.Load() {
+				_ = w.Trigger(JobSweep)
+			} else {
+				// CLI RunOnce has no scheduler loop to consume the trigger; run
+				// the follow-up inline so it is not silently dropped.
+				_ = w.execute(ctx, sj)
+			}
 		}
 		return nil
 	})
 	w.add(JobHistory, opt.HistoryInterval, w.runTrackedHistory)
 	w.add(JobPrices, 24*time.Hour, func(ctx context.Context, rep JobReporter) error { return ing.RefreshPrices(ctx) })
-	w.add(JobRollup, 6*time.Hour, func(ctx context.Context, rep JobReporter) error {
-		// The current and previous month change as new snapshots arrive.
-		now := time.Now().UTC()
-		first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		months := []string{first.Format("2006-01"), first.AddDate(0, -1, 0).Format("2006-01")}
-		n, err := w.DB.RollupSnapshots(ctx, months)
-		rep.AddItems(int(n))
-		return err
-	})
+	w.add(JobRollup, 6*time.Hour, w.runRollupJob)
 	if opt.HistorySweep > 0 {
 		n := opt.HistorySweep
 		w.add(JobSweep, 24*time.Hour, func(ctx context.Context, rep JobReporter) error { return w.runSweep(ctx, rep, n) })
@@ -147,6 +164,16 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 	if opt.Zkill != nil && opt.ZkillLimit > 0 {
 		w.add(JobZkill, 24*time.Hour, w.runZkillJob)
 	}
+	if opt.SDE != nil {
+		w.add(JobSDE, 7*24*time.Hour, opt.SDE.Run)
+	}
+	regions, profiles := opt.IndustryRegions, opt.IndustryProfiles
+	w.add(JobIndustry, 24*time.Hour, func(ctx context.Context, rep JobReporter) error {
+		if err := w.Ingestor.RunIndustryIndices(ctx, rep); err != nil {
+			rep.Error("industry indices", err)
+		}
+		return w.Ingestor.RunIndustryRankings(ctx, rep, regions, profiles)
+	})
 	return w
 }
 
@@ -227,12 +254,18 @@ func (w *Worker) add(name string, interval time.Duration, fn func(context.Contex
 // Start launches the job loops. The static job runs first (if stale) and the
 // others wait for static data to exist.
 func (w *Worker) Start(ctx context.Context) {
-	if err := w.Ingestor.SeedTracked(ctx); err != nil {
+	runCtx, cancel := context.WithCancel(ctx)
+	w.lifeMu.Lock()
+	w.cancel = cancel
+	w.lifeMu.Unlock()
+	w.started.Store(true)
+
+	if err := w.Ingestor.SeedTracked(runCtx); err != nil {
 		log.Printf("seed tracked types: %v", err)
 	}
-	w.History.start(ctx)
+	w.History.start(runCtx, &w.wg)
 
-	_, lastOK, err := w.DB.LastRuns(ctx)
+	_, lastOK, err := w.DB.LastRuns(runCtx)
 	if err != nil {
 		log.Printf("read last runs: %v", err)
 	}
@@ -255,8 +288,89 @@ func (w *Worker) Start(ctx context.Context) {
 		if name == JobStatic && !staticDone {
 			delay = 0
 		}
-		go w.loop(ctx, j, delay)
+		w.wg.Add(1)
+		go func(j *job, delay time.Duration) {
+			defer w.wg.Done()
+			w.loop(runCtx, j, delay)
+		}(j, delay)
 	}
+}
+
+// Shutdown stops scheduling and fetching, waits up to the context deadline for
+// in-flight work to drain, then blocks all further worker writes and marks any
+// still-running job runs aborted. Callers should close the database only after
+// Shutdown has returned.
+func (w *Worker) Shutdown(ctx context.Context) error {
+	w.lifeMu.Lock()
+	cancel := w.cancel
+	w.lifeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		w.wg.Wait()
+		close(done)
+	}()
+	var err error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done:
+		default:
+			err = ctx.Err()
+		}
+	}
+	// Serialize with in-flight database writes, then stop new ones. Any job
+	// still running after the bounded wait is marked aborted while the DB is
+	// still open; later writes from its goroutine are dropped by dbWrite.
+	w.dbMu.Lock()
+	w.dbClosed = true
+	ids := w.activeRunIDs()
+	if len(ids) > 0 {
+		abortCtx, cancelAbort := context.WithTimeout(context.Background(), 5*time.Second)
+		if aerr := w.DB.AbortRuns(abortCtx, ids, "interrupted by shutdown"); aerr != nil && err == nil {
+			err = aerr
+		}
+		cancelAbort()
+	}
+	w.dbMu.Unlock()
+	return err
+}
+
+func (w *Worker) dbWrite(fn func() error) error {
+	w.dbMu.RLock()
+	defer w.dbMu.RUnlock()
+	if w.dbClosed {
+		return errWorkerStopped
+	}
+	return fn()
+}
+
+func (w *Worker) trackRun(id int64) {
+	w.activeMu.Lock()
+	if w.active == nil {
+		w.active = map[int64]bool{}
+	}
+	w.active[id] = true
+	w.activeMu.Unlock()
+}
+
+func (w *Worker) untrackRun(id int64) {
+	w.activeMu.Lock()
+	delete(w.active, id)
+	w.activeMu.Unlock()
+}
+
+func (w *Worker) activeRunIDs() []int64 {
+	w.activeMu.Lock()
+	defer w.activeMu.Unlock()
+	ids := make([]int64, 0, len(w.active))
+	for id := range w.active {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (w *Worker) markStaticReady() {
@@ -342,7 +456,11 @@ func (r *reporter) Progress(msg string) {
 	r.j.items = int(r.items.Load())
 	r.j.errs = int(r.errs.Load())
 	r.j.mu.Unlock()
-	_ = r.w.DB.UpdateRunProgress(context.Background(), r.runID, int(r.items.Load()), int(r.errs.Load()), msg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = r.w.dbWrite(func() error {
+		return r.w.DB.UpdateRunProgress(ctx, r.runID, int(r.items.Load()), int(r.errs.Load()), msg)
+	})
 }
 
 func (r *reporter) AddItems(n int) {
@@ -359,7 +477,11 @@ func (r *reporter) Error(ctxStr string, err error) {
 	r.j.mu.Unlock()
 	// Cap stored errors per run so an ESI outage doesn't flood the table.
 	if r.logged.Add(1) <= 50 {
-		_ = r.w.DB.AddError(context.Background(), r.runID, r.j.name, ctxStr, trimMsg(err.Error()))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = r.w.dbWrite(func() error {
+			return r.w.DB.AddError(ctx, r.runID, r.j.name, ctxStr, trimMsg(err.Error()))
+		})
+		cancel()
 	}
 	log.Printf("[%s] %s: %v", r.j.name, ctxStr, err)
 }
@@ -377,29 +499,49 @@ func (w *Worker) execute(ctx context.Context, j *job) string {
 		j.running = false
 		j.mu.Unlock()
 	}()
+	if ctx.Err() != nil {
+		return "aborted"
+	}
 
-	runID, err := w.DB.StartRun(ctx, j.name)
-	if err != nil {
+	var runID int64
+	if err := w.dbWrite(func() error {
+		id, err := w.DB.StartRun(ctx, j.name)
+		if err == nil {
+			runID = id
+			w.trackRun(id)
+		}
+		return err
+	}); err != nil {
+		if errors.Is(err, errWorkerStopped) {
+			return "aborted"
+		}
 		log.Printf("[%s] cannot record run: %v", j.name, err)
 		return "failed"
 	}
+	defer w.untrackRun(runID)
 	rep := &reporter{w: w, j: j, runID: runID}
 	start := time.Now()
 	log.Printf("[%s] started", j.name)
-	err = j.run(ctx, rep)
+	err := j.run(ctx, rep)
 	status, msg := "ok", fmt.Sprintf("completed in %s", time.Since(start).Round(time.Second))
-	if err != nil {
-		status, msg = "failed", trimMsg(err.Error())
-		if ctx.Err() != nil {
-			status = "aborted"
-		} else {
-			rep.Error("job", err)
+	if ctx.Err() != nil {
+		status = "aborted"
+		msg = "interrupted by shutdown"
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			msg = trimMsg(err.Error())
 		}
+	} else if err != nil {
+		status, msg = "failed", trimMsg(err.Error())
+		rep.Error("job", err)
 	} else if rep.errs.Load() > 0 {
 		status = "partial"
 	}
-	_ = w.DB.FinishRun(context.Background(), runID, status, int(rep.items.Load()), int(rep.errs.Load()), msg)
-	_ = w.DB.PruneErrors(context.Background(), 2000)
+	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = w.dbWrite(func() error {
+		return w.DB.FinishRun(writeCtx, runID, status, int(rep.items.Load()), int(rep.errs.Load()), msg)
+	})
+	_ = w.dbWrite(func() error { return w.DB.PruneErrors(writeCtx, 2000) })
+	cancel()
 	log.Printf("[%s] %s: %s (%d items, %d errors)", j.name, status, msg, rep.items.Load(), rep.errs.Load())
 	if j.name == JobStatic && status != "failed" && status != "aborted" {
 		w.markStaticReady()
@@ -528,9 +670,11 @@ type HistoryQueue struct {
 	workers int
 
 	mu      sync.Mutex
+	running int
 	queue   []histKey
 	pending map[histKey]bool
 	byType  map[int]int // pending count per type
+	idle    chan struct{}
 	notify  chan struct{}
 	done    atomic.Int64
 	failed  atomic.Int64
@@ -542,14 +686,58 @@ func newHistoryQueue(ing *Ingestor, workers int) *HistoryQueue {
 	return &HistoryQueue{ing: ing, workers: workers, pending: map[histKey]bool{}, byType: map[int]int{}, notify: make(chan struct{}, 1)}
 }
 
-func (q *HistoryQueue) start(ctx context.Context) {
-	for i := 0; i < q.workers; i++ {
-		go q.run(ctx)
+// start launches the queue workers and reports whether it started them. The
+// workers exit when ctx is cancelled, after which start may be called again.
+func (q *HistoryQueue) start(ctx context.Context, wg *sync.WaitGroup) bool {
+	q.mu.Lock()
+	if q.running > 0 {
+		q.mu.Unlock()
+		return false
+	}
+	n := max(q.workers, 1)
+	q.running = n
+	q.mu.Unlock()
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				q.mu.Lock()
+				q.running--
+				q.mu.Unlock()
+			}()
+			q.run(ctx)
+		}()
+	}
+	return true
+}
+
+// WaitIdle blocks until the queue has no pending or in-flight fetches.
+func (q *HistoryQueue) WaitIdle(ctx context.Context) error {
+	for {
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.mu.Unlock()
+			return nil
+		}
+		if q.idle == nil {
+			q.idle = make(chan struct{})
+		}
+		ch := q.idle
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+		}
 	}
 }
 
 func (q *HistoryQueue) run(ctx context.Context) {
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		q.mu.Lock()
 		if len(q.queue) == 0 {
 			q.mu.Unlock()
@@ -582,6 +770,10 @@ func (q *HistoryQueue) run(ctx context.Context) {
 		q.byType[k.typ]--
 		if q.byType[k.typ] <= 0 {
 			delete(q.byType, k.typ)
+		}
+		if len(q.pending) == 0 && q.idle != nil {
+			close(q.idle)
+			q.idle = nil
 		}
 		q.mu.Unlock()
 	}
@@ -681,8 +873,9 @@ func (q *HistoryQueue) Stats() QueueStats {
 	return QueueStats{Pending: len(q.pending), Done: q.done.Load(), Failed: q.failed.Load()}
 }
 
-// RunOnce executes a single job synchronously (CLI usage). History fetches
-// requested by the job are processed by a temporary queue.
+// RunOnce executes a single job synchronously (CLI usage). It starts a
+// temporary on-demand history queue, waits for work enqueued by the job to
+// drain, and stops the queue before returning so no goroutines are leaked.
 func (w *Worker) RunOnce(ctx context.Context, name string) error {
 	j, ok := w.jobs[name]
 	if !ok {
@@ -691,8 +884,55 @@ func (w *Worker) RunOnce(ctx context.Context, name string) error {
 	if err := w.Ingestor.SeedTracked(ctx); err != nil {
 		return err
 	}
-	if status := w.execute(ctx, j); status == "failed" || status == "aborted" {
+	runCtx, cancel := context.WithCancel(ctx)
+	var qwg sync.WaitGroup
+	queueStarted := w.History.start(runCtx, &qwg)
+	defer func() {
+		cancel()
+		if queueStarted {
+			qwg.Wait()
+		}
+	}()
+
+	status := w.execute(runCtx, j)
+	drainErr := w.History.WaitIdle(ctx)
+	if status == "failed" || status == "aborted" {
 		return fmt.Errorf("job %s", status)
+	}
+	if drainErr != nil {
+		return drainErr
+	}
+	return nil
+}
+
+// runRollupJob rolls up the rolling current/previous months and reconciles any
+// older months with daily data but no monthly rollup (e.g. after a missed run
+// or downtime). Pruning also rolls up months about to be deleted.
+func (w *Worker) runRollupJob(ctx context.Context, rep JobReporter) error {
+	now := time.Now().UTC()
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	months := []string{first.Format("2006-01"), first.AddDate(0, -1, 0).Format("2006-01")}
+	n, err := w.DB.RollupSnapshots(ctx, months)
+	if err != nil {
+		return err
+	}
+	rep.AddItems(int(n))
+	missing, err := w.DB.MissingRollupMonths(ctx)
+	if err != nil {
+		return err
+	}
+	backfilled := 0
+	if len(missing) > 0 {
+		nb, err := w.DB.BackfillRollups(ctx)
+		if err != nil {
+			return err
+		}
+		backfilled = len(missing)
+		rep.AddItems(int(nb))
+		rep.Progress(fmt.Sprintf("rolled up %d rows; backfilled %d missing month rollups (%s)",
+			n, backfilled, strings.Join(missing, ", ")))
+	} else {
+		rep.Progress(fmt.Sprintf("rolled up %d rows; 0 missing month rollups", n))
 	}
 	return nil
 }

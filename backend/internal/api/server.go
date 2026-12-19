@@ -5,9 +5,7 @@ package api
 import (
 	"compress/gzip"
 	"context"
-	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -31,6 +29,7 @@ type Server struct {
 	cfg      *config.Config
 	db       *service.Database
 	analysis *service.Analysis
+	industry *service.Industry
 	worker   *ingestion.Worker // nil when ingestion is disabled
 	ing      *ingestion.Ingestor
 	started  time.Time
@@ -62,7 +61,7 @@ type cacheEntry struct {
 }
 
 func NewServer(cfg *config.Config, db *service.Database, an *service.Analysis, ing *ingestion.Ingestor, w *ingestion.Worker) *Server {
-	return &Server{cfg: cfg, db: db, analysis: an, ing: ing, worker: w, started: time.Now(),
+	return &Server{cfg: cfg, db: db, analysis: an, industry: service.NewIndustry(db), ing: ing, worker: w, started: time.Now(),
 		auth:     newAdminAuth(cfg.AdminUser, cfg.AdminPassword, cfg.AdminToken),
 		inflight: make(chan struct{}, max(cfg.APIConcurrency, 1))}
 }
@@ -71,19 +70,25 @@ func NewServer(cfg *config.Config, db *service.Database, an *service.Analysis, i
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
+	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /api/v1/status", s.status)
 	mux.HandleFunc("GET /api/v1/regions", s.regions)
 	mux.HandleFunc("GET /api/v1/regions/trade", s.regionTrade)
 	mux.HandleFunc("GET /api/v1/months", s.months)
 	mux.HandleFunc("GET /api/v1/groups", s.groups)
 	mux.HandleFunc("GET /api/v1/groups/{id}", s.groupOverview)
+	mux.HandleFunc("POST /api/v1/groups/{id}/history", s.queueGroupHistory)
 	mux.HandleFunc("GET /api/v1/groups/{id}/trend", s.groupTrend)
 	mux.HandleFunc("GET /api/v1/market", s.market)
+	mux.HandleFunc("POST /api/v1/market/history", s.queueMarketHistory)
 	mux.HandleFunc("GET /api/v1/types", s.typesByID)
 	mux.HandleFunc("GET /api/v1/types/search", s.searchTypes)
 	mux.HandleFunc("POST /api/v1/types/resolve", s.resolveTypes)
+	mux.HandleFunc("POST /api/v1/types/details", s.refreshTypeDetailsBulk)
 	mux.HandleFunc("GET /api/v1/types/{id}", s.typeInfo)
+	mux.HandleFunc("POST /api/v1/types/{id}/details", s.refreshTypeDetails)
 	mux.HandleFunc("GET /api/v1/types/{id}/compare", s.compareItem)
+	mux.HandleFunc("POST /api/v1/types/{id}/history", s.queueTypeHistory)
 	mux.HandleFunc("GET /api/v1/types/{id}/history", s.history)
 	mux.HandleFunc("GET /api/v1/types/{id}/monthly", s.monthly)
 	mux.HandleFunc("GET /api/v1/types/{id}/snapshots", s.snapshots)
@@ -92,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/movers", s.movers)
 	mux.HandleFunc("GET /api/v1/heatmap", s.heatmap)
 	mux.HandleFunc("GET /api/v1/arbitrage", s.arbitrage)
+	mux.HandleFunc("POST /api/v1/arbitrage/jumps", s.refreshArbitrageJumps)
 	mux.HandleFunc("GET /api/v1/index", s.edenIndex)
 	mux.HandleFunc("POST /api/v1/appraisal", s.appraisal)
 	mux.HandleFunc("POST /api/v1/appraisal/history", s.appraisalHistory)
@@ -113,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	s.crossMarketRoutes(mux)
 	s.vulnerabilityRoutes(mux)
 	s.predictionRoutes(mux)
+	s.industryRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown endpoint")
 	})
@@ -125,15 +132,6 @@ func (s *Server) Handler() http.Handler {
 // ---------------------------------------------------------------------------
 // Helpers
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	if err := enc.Encode(v); err != nil {
-		log.Printf("encode response: %v", err)
-	}
-}
-
 // decodeBody decodes a JSON request body of at most limit bytes.
 func decodeBody(r *http.Request, v any, limit int64) error {
 	return json.NewDecoder(io.LimitReader(r.Body, limit)).Decode(v)
@@ -144,7 +142,7 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 }
 
 func serverErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, context.Canceled) {
+	if writeContextErr(w, err) {
 		return
 	}
 	log.Printf("api error: %v", err)
@@ -191,14 +189,6 @@ func validMonth(m string) bool {
 }
 
 func wantsCSV(r *http.Request) bool { return r.URL.Query().Get("format") == "csv" }
-
-func writeCSV(w http.ResponseWriter, name string, header []string, rows [][]string) {
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.csv"`, name))
-	cw := csv.NewWriter(w)
-	_ = cw.Write(header)
-	_ = cw.WriteAll(rows)
-}
 
 func fmtF(p *float64) string {
 	if p == nil {
@@ -273,6 +263,14 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func (s *Server) logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -280,38 +278,109 @@ func (s *Server) logging(next http.Handler) http.Handler {
 		next.ServeHTTP(rec, r)
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			if d := time.Since(start); d > 500*time.Millisecond || rec.status >= 400 {
-				log.Printf("%s %s -> %d (%s)", r.Method, r.URL.RequestURI(), rec.status, d.Round(time.Millisecond))
+				log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, rec.status, d.Round(time.Millisecond))
 			}
 		}
 	})
 }
 
-type gzipWriter struct {
+type gzipResponseWriter struct {
 	http.ResponseWriter
-	gz *gzip.Writer
+	gz          *gzip.Writer
+	wroteHeader bool
+	compressing bool
 }
 
-func (g *gzipWriter) Write(b []byte) (int, error) { return g.gz.Write(b) }
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	// Responses with no body must never gain a gzip stream/header.
+	if (code >= 100 && code < 200) || code == http.StatusNoContent || code == http.StatusNotModified {
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if isCompressibleContentType(g.Header().Get("Content-Type")) {
+		g.compressing = true
+		g.Header().Del("Content-Length")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Add("Vary", "Accept-Encoding")
+		g.gz.Reset(g.ResponseWriter)
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.compressing {
+		return g.gz.Write(b)
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if g.compressing {
+		if err := g.gz.Flush(); err != nil {
+			log.Printf("gzip flush: %v", err)
+		}
+	}
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Push(target string, opts *http.PushOptions) error {
+	if p, ok := g.ResponseWriter.(http.Pusher); ok {
+		return p.Push(target, opts)
+	}
+	return http.ErrNotSupported
+}
 
 var gzPool = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
 
+// isCompressibleContentType limits gzip to textual/JSON/CSV responses so
+// already-compressed or binary payloads are passed through untouched.
+func isCompressibleContentType(ct string) bool {
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	switch ct {
+	case "application/json", "text/json", "application/javascript", "text/javascript",
+		"application/xml", "text/xml", "application/xhtml+xml", "image/svg+xml":
+		return true
+	}
+	return strings.HasPrefix(ct, "text/") || strings.HasSuffix(ct, "+json") || strings.HasSuffix(ct, "+xml")
+}
+
 func gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") || r.Method == http.MethodHead ||
+			!strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
 			next.ServeHTTP(w, r)
 			return
 		}
 		gz := gzPool.Get().(*gzip.Writer)
-		defer gzPool.Put(gz)
-		gz.Reset(w)
-		defer gz.Close()
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Add("Vary", "Accept-Encoding")
-		next.ServeHTTP(&gzipWriter{ResponseWriter: w, gz: gz}, r)
+		gw := &gzipResponseWriter{ResponseWriter: w, gz: gz}
+		defer func() {
+			if gw.compressing {
+				if err := gz.Close(); err != nil {
+					log.Printf("gzip close: %v", err)
+				}
+			}
+			gzPool.Put(gz)
+		}()
+		next.ServeHTTP(gw, r)
 	})
 }
 
 // frontend serves the built SPA with index.html fallback for client routes.
+// Missing /assets/* files return 404 instead of the SPA shell.
 func (s *Server) frontend() http.Handler {
 	dir := s.cfg.FrontendDir
 	if dir == "" {
@@ -333,6 +402,10 @@ func (s *Server) frontend() http.Handler {
 			fs.ServeHTTP(w, r)
 			return
 		}
+		if r.URL.Path == "/assets" || strings.HasPrefix(r.URL.Path, "/assets/") {
+			http.NotFound(w, r)
+			return
+		}
 		http.ServeFile(w, r, index)
 	})
 }
@@ -341,7 +414,16 @@ func (s *Server) frontend() http.Handler {
 // Handlers: status & reference data
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"ok": true, "uptime": time.Since(s.started).Round(time.Second).String()})
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	uptime := time.Since(s.started).Round(time.Second).String()
+	if err := s.db.Ping(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok": false, "database": "unavailable", "error": "database unavailable", "uptime": uptime,
+		})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "database": "ok", "uptime": uptime})
 }
 
 // esiServerStatus returns the cached Tranquility status. A stale value is
@@ -506,23 +588,6 @@ func (s *Server) groupOverviewFor(w http.ResponseWriter, r *http.Request, groupI
 		writeErr(w, http.StatusNotFound, "market group not found")
 		return
 	}
-	// Opening a leaf-ish group queues history for its items in this region so
-	// month-over-month numbers fill in over the next minutes.
-	if s.worker != nil && groupID != 0 && r.URL.Query().Get("fetch") != "0" {
-		var ids []int
-		for i, it := range ov.Items {
-			if i >= 150 {
-				break
-			}
-			if it.SellP5 != nil || it.BuyMax != nil {
-				ids = append(ids, it.TypeID)
-			}
-		}
-		if len(ids) > 0 {
-			n, _ := s.worker.History.EnqueueRegionTypes(r.Context(), region, ids)
-			w.Header().Set("X-History-Queued", strconv.Itoa(n))
-		}
-	}
 	if wantsCSV(r) {
 		rows := make([][]string, 0, len(ov.Items))
 		for _, it := range ov.Items {
@@ -530,9 +595,11 @@ func (s *Server) groupOverviewFor(w http.ResponseWriter, r *http.Request, groupI
 				strconv.FormatInt(it.SellVolume, 10), fmtF(it.RefSellP5), fmtF(it.VsRefPct), fmtF(it.MonthAvg),
 				fmtF(it.PrevAvg), fmtF(it.MoMPct), strconv.FormatInt(it.MonthVol, 10)})
 		}
-		writeCSV(w, fmt.Sprintf("group-%d-region-%d-%s", groupID, region, ov.Month),
+		if err := writeCSV(w, fmt.Sprintf("group-%d-region-%d-%s", groupID, region, ov.Month),
 			[]string{"type_id", "name", "sell_p5", "buy_max", "sell_volume", "jita_sell_p5", "vs_jita_pct",
-				"month_avg", "prev_month_avg", "mom_pct", "month_volume"}, rows)
+				"month_avg", "prev_month_avg", "mom_pct", "month_volume"}, rows); err != nil {
+			log.Printf("export group overview: %v", err)
+		}
 		return
 	}
 	writeJSON(w, 200, ov)
@@ -544,6 +611,77 @@ func (s *Server) groupOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.groupOverviewFor(w, r, id)
+}
+
+// queueGroupHistory is the explicit POST action that queues history refreshes
+// for a group's items. GET /groups/{id} and GET /market stay read-only.
+func (s *Server) queueGroupHistory(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	s.queueGroupHistoryFor(w, r, id)
+}
+
+func (s *Server) queueMarketHistory(w http.ResponseWriter, r *http.Request) {
+	s.queueGroupHistoryFor(w, r, intParam(r, "category", 0))
+}
+
+func (s *Server) queueGroupHistoryFor(w http.ResponseWriter, r *http.Request, groupID int) {
+	if s.worker == nil {
+		writeErr(w, http.StatusConflict, "ingestion is disabled")
+		return
+	}
+	region := intParam(r, "region", service.ReferenceRegion)
+	month := r.URL.Query().Get("month")
+	if month != "" && !validMonth(month) {
+		writeErr(w, http.StatusBadRequest, "month must be YYYY-MM")
+		return
+	}
+	if groupID == 0 {
+		writeErr(w, http.StatusBadRequest, "group is required")
+		return
+	}
+	ov, err := s.analysis.GroupOverview(r.Context(), groupID, region, month, min(max(intParam(r, "limit", 500), 1), 5000))
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if ov == nil {
+		writeErr(w, http.StatusNotFound, "market group not found")
+		return
+	}
+	var ids []int
+	for i, it := range ov.Items {
+		if i >= 150 {
+			break
+		}
+		if it.SellP5 != nil || it.BuyMax != nil {
+			ids = append(ids, it.TypeID)
+		}
+	}
+	n := 0
+	if len(ids) > 0 {
+		n, err = s.worker.History.EnqueueRegionTypes(r.Context(), region, ids)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":              true,
+		"group_id":        groupID,
+		"region_id":       region,
+		"history_queued":  n,
+		"history_pending": s.pendingHistoryRegion(),
+	})
+}
+
+func (s *Server) pendingHistoryRegion() int {
+	if s.worker == nil || s.worker.History == nil {
+		return 0
+	}
+	return s.worker.History.Stats().Pending
 }
 
 func (s *Server) groupTrend(w http.ResponseWriter, r *http.Request) {
@@ -608,25 +746,21 @@ func (s *Server) typeInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Once static data is loaded every market item is in the types table, so
-	// unknown ids are answered without asking ESI (which would otherwise let
-	// any URL trigger ESI calls and a multi-second wait).
-	if known, err := s.db.GetType(r.Context(), id); err == nil && known == nil {
-		if loaded, _ := s.db.GetKV(r.Context(), "static_loaded_at"); loaded != "" {
-			writeErr(w, http.StatusNotFound, "type not found")
-			return
-		}
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	t, err := s.ing.EnsureTypeDetails(ctx, id)
-	if err != nil && !errors.Is(err, ingestion.ErrNotFound) {
-		log.Printf("type %d details: %v", id, err)
+	// Read-only: type details are fetched into the database by the static job
+	// or the explicit POST /types/{id}/details action, never by a GET.
+	t, err := s.db.GetType(r.Context(), id)
+	if err != nil {
+		serverErr(w, err)
+		return
 	}
 	if t == nil {
 		writeErr(w, http.StatusNotFound, "type not found")
 		return
 	}
+	s.writeTypeInfo(w, r, id, t)
+}
+
+func (s *Server) writeTypeInfo(w http.ResponseWriter, r *http.Request, id int, t *service.Type) {
 	var path []service.MarketGroup
 	if t.MarketGroupID != nil {
 		path, _ = s.analysis.GroupPath(r.Context(), *t.MarketGroupID)
@@ -640,6 +774,111 @@ func (s *Server) typeInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{"type": t, "path": path, "tracked": tracked})
+}
+
+// refreshTypeDetails is the explicit action for loading ESI type details.
+func (s *Server) refreshTypeDetails(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.ing == nil {
+		writeErr(w, http.StatusConflict, "ingestion is disabled")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	t, err := s.ing.EnsureTypeDetails(ctx, id)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	if t == nil {
+		writeErr(w, http.StatusNotFound, "type not found")
+		return
+	}
+	s.writeTypeInfo(w, r, id, t)
+}
+
+func (s *Server) refreshTypeDetailsBulk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int `json:"ids"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeBody(r, &body, 64<<10); err != nil {
+			writeErr(w, http.StatusBadRequest, "body must be {\"ids\": [type ids]}")
+			return
+		}
+	}
+	if len(body.IDs) == 0 {
+		body.IDs = intList(r.URL.Query().Get("ids"))
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > 200 {
+		writeErr(w, http.StatusBadRequest, "ids must list 1-200 type ids")
+		return
+	}
+	if s.ing == nil {
+		writeErr(w, http.StatusConflict, "ingestion is disabled")
+		return
+	}
+	ids := uniqueSorted(body.IDs)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		for _, id := range ids {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				_, _ = s.ing.EnsureTypeDetails(ctx, id)
+			}(id)
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
+	m, err := s.db.GetTypes(r.Context(), ids)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	out := make([]service.Type, 0, len(m))
+	for _, id := range ids {
+		if t, ok := m[id]; ok {
+			out = append(out, t)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "types": out})
+}
+
+func (s *Server) pendingHistoryForType(typeID int) int {
+	if s.worker == nil || s.worker.History == nil {
+		return 0
+	}
+	return s.worker.History.PendingForType(typeID)
+}
+
+// queueTypeHistory is the explicit POST action that queues history fetches.
+func (s *Server) queueTypeHistory(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.worker == nil {
+		writeErr(w, http.StatusConflict, "ingestion is disabled")
+		return
+	}
+	regions := intList(r.URL.Query().Get("regions"))
+	n := s.enqueueType(r.Context(), id, regions)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":              true,
+		"type_id":         id,
+		"history_pending": n,
+	})
 }
 
 func (s *Server) enqueueType(ctx context.Context, typeID int, regions []int) int {
@@ -690,7 +929,7 @@ func (s *Server) compareItem(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "type not found")
 		return
 	}
-	pending := s.enqueueType(r.Context(), id, nil)
+	pending := s.pendingHistoryForType(id)
 	if wantsCSV(r) {
 		rows := make([][]string, 0, len(cmp.Regions))
 		for _, rp := range cmp.Regions {
@@ -703,8 +942,10 @@ func (s *Server) compareItem(w http.ResponseWriter, r *http.Request) {
 				strconv.FormatInt(sv, 10), fmtF(rp.VsRefPct), fmtF(rp.MonthAvg), fmtF(rp.PrevAvg), fmtF(rp.MoMPct),
 				fmtF(rp.Avg30), strconv.FormatInt(rp.Volume30, 10)})
 		}
-		writeCSV(w, fmt.Sprintf("compare-%d", id), []string{"region_id", "region", "space", "sell_p5", "buy_max",
-			"sell_volume", "vs_jita_pct", "month_avg", "prev_month_avg", "mom_pct", "avg_30d", "volume_30d"}, rows)
+		if err := writeCSV(w, fmt.Sprintf("compare-%d", id), []string{"region_id", "region", "space", "sell_p5", "buy_max",
+			"sell_volume", "vs_jita_pct", "month_avg", "prev_month_avg", "mom_pct", "avg_30d", "volume_30d"}, rows); err != nil {
+			log.Printf("export compare: %v", err)
+		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"comparison": cmp, "history_pending": pending})
@@ -726,7 +967,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = []service.HistoryRow{}
 	}
-	pending := s.enqueueType(r.Context(), id, regions)
+	pending := s.pendingHistoryForType(id)
 	writeJSON(w, 200, map[string]any{"type_id": id, "rows": rows, "history_pending": pending})
 }
 
@@ -843,23 +1084,17 @@ func (s *Server) arbitrage(w http.ResponseWriter, r *http.Request) {
 		serverErr(w, err)
 		return
 	}
-	s.fillVolumes(rows)
+	s.fillVolumes(r.Context(), rows)
 	if rows == nil {
 		rows = []service.ArbitrageRow{}
 	}
-	// Hub-to-hub routes get jump counts so profit per jump can be judged.
+	// Hub-to-hub routes get cached jump counts so profit per jump can be
+	// judged; GET only reads the cache, POST /arbitrage/jumps fills it.
 	var jumps map[string]int
 	fromHub, ok1 := service.HubByID(p.From)
 	toHub, ok2 := service.HubByID(p.To)
 	if ok1 && ok2 {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		jumps = map[string]int{}
-		for _, flag := range []string{"secure", "shortest"} {
-			if n, err := s.ing.Jumps(ctx, fromHub.SystemID, toHub.SystemID, flag); err == nil {
-				jumps[flag] = n
-			}
-		}
+		jumps = s.cachedArbitrageJumps(r.Context(), fromHub.SystemID, toHub.SystemID)
 	}
 	if wantsCSV(r) {
 		out := make([][]string, 0, len(rows))
@@ -867,11 +1102,69 @@ func (s *Server) arbitrage(w http.ResponseWriter, r *http.Request) {
 			out = append(out, []string{strconv.Itoa(a.TypeID), a.Name, fmtF(&a.BuyAt), fmtF(&a.SellAt), fmtF(&a.ProfitUnit),
 				fmtF(&a.MarginPct), strconv.FormatInt(a.Units, 10), fmtF(&a.Profit), fmtF(a.Volume), fmtF(a.ISKPerM3)})
 		}
-		writeCSV(w, fmt.Sprintf("arbitrage-%d-%d", p.From, p.To), []string{"type_id", "name", "buy_at", "sell_at",
-			"profit_per_unit", "margin_pct", "units", "profit_total", "packaged_m3", "isk_per_m3"}, out)
+		if err := writeCSV(w, fmt.Sprintf("arbitrage-%d-%d", p.From, p.To), []string{"type_id", "name", "buy_at", "sell_at",
+			"profit_per_unit", "margin_pct", "units", "profit_total", "packaged_m3", "isk_per_m3"}, out); err != nil {
+			log.Printf("export arbitrage: %v", err)
+		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"params": p, "rows": rows, "jumps": jumps})
+}
+
+func (s *Server) cachedArbitrageJumps(ctx context.Context, fromSystem, toSystem int) map[string]int {
+	out := map[string]int{}
+	for _, flag := range []string{"secure", "shortest"} {
+		key := fmt.Sprintf("route:%d:%d:%s", fromSystem, toSystem, flag)
+		if v, err := s.db.GetKV(ctx, key); err == nil && v != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				out[flag] = n
+			}
+		}
+	}
+	return out
+}
+
+// refreshArbitrageJumps is the explicit action that fetches and caches ESI
+// route jump counts for a hub-to-hub pair.
+func (s *Server) refreshArbitrageJumps(w http.ResponseWriter, r *http.Request) {
+	from, err := strictIntQuery(r, "from", 0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	to, err := strictIntQuery(r, "to", 0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	fromHub, ok1 := service.HubByID(from)
+	toHub, ok2 := service.HubByID(to)
+	if !ok1 || !ok2 || from == to {
+		writeErr(w, http.StatusBadRequest, "from and to must be different hubs")
+		return
+	}
+	if s.ing == nil {
+		writeErr(w, http.StatusConflict, "ingestion is disabled")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	jumps := map[string]int{}
+	for _, flag := range []string{"secure", "shortest"} {
+		n, err := s.ing.Jumps(ctx, fromHub.SystemID, toHub.SystemID, flag)
+		if err != nil {
+			if writeContextErr(w, err) {
+				return
+			}
+			continue
+		}
+		jumps[flag] = n
+	}
+	if len(jumps) == 0 {
+		writeErr(w, http.StatusBadGateway, "could not resolve route jumps")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "jumps": jumps})
 }
 
 // ensureDetails fetches missing type details (packaged volume) from ESI in
@@ -905,8 +1198,10 @@ func (s *Server) ensureDetails(ids []int) {
 	}
 }
 
-// fillVolumes adds packaged volumes (for ISK/m³) to arbitrage rows.
-func (s *Server) fillVolumes(rows []service.ArbitrageRow) {
+// fillVolumes adds already-stored packaged volumes (for ISK/m³) to arbitrage
+// rows. It is read-only: ESI detail loading only happens through an explicit
+// POST action or background job.
+func (s *Server) fillVolumes(ctx context.Context, rows []service.ArbitrageRow) {
 	var missing []int
 	for _, r := range rows {
 		if r.Volume == nil {
@@ -916,8 +1211,7 @@ func (s *Server) fillVolumes(rows []service.ArbitrageRow) {
 	if len(missing) == 0 {
 		return
 	}
-	s.ensureDetails(missing)
-	types, err := s.db.GetTypes(context.Background(), missing)
+	types, err := s.db.GetTypes(ctx, missing)
 	if err != nil {
 		return
 	}

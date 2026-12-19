@@ -1,6 +1,3 @@
--- Eden Index schema (PostgreSQL rendering).
--- The server applies this automatically on startup; this file is for reference
--- and manual provisioning. Regenerate with: go run ./cmd -print-schema postgres
 
 CREATE TABLE IF NOT EXISTS regions (
     region_id          INTEGER PRIMARY KEY,
@@ -247,7 +244,9 @@ CREATE TABLE IF NOT EXISTS mer_series (
     PRIMARY KEY (dataset, day, k, metric)
 );
 
--- Cross-market region-vs-hub gaps (Eden Index analysis features).
+-- Largest price gaps between a region and a trade hub, for one snapshot day.
+-- A gap is a candidate buy-low/sell-high route: buy in the hub, sell in the
+-- region (or the reverse, depending on which side is cheaper).
 CREATE TABLE IF NOT EXISTS market_cross_comparison (
     type_id         INTEGER NOT NULL,
     region_id       INTEGER NOT NULL,
@@ -268,7 +267,7 @@ CREATE TABLE IF NOT EXISTS market_cross_comparison (
 CREATE INDEX IF NOT EXISTS idx_cross_region ON market_cross_comparison (region_id, hub_id, snapshot_day, confidence DESC);
 CREATE INDEX IF NOT EXISTS idx_cross_type ON market_cross_comparison (type_id, snapshot_day DESC);
 
--- Static solar systems and threat data.
+-- Static solar-system geometry and security, from the MER's static CSVs.
 CREATE TABLE IF NOT EXISTS solar_systems (
     system_id       INTEGER PRIMARY KEY,
     name            TEXT NOT NULL,
@@ -282,6 +281,7 @@ CREATE TABLE IF NOT EXISTS solar_systems (
 );
 CREATE INDEX IF NOT EXISTS idx_solar_systems_region ON solar_systems (region_id);
 
+-- Raw inputs behind a vulnerability score, recomputed each night.
 CREATE TABLE IF NOT EXISTS system_threat_metrics (
     system_id         INTEGER PRIMARY KEY,
     region_id         INTEGER NOT NULL,
@@ -301,6 +301,7 @@ CREATE TABLE IF NOT EXISTS system_threat_metrics (
     source_count      INTEGER NOT NULL DEFAULT 0
 );
 
+-- The score itself, with the three weighted components.
 CREATE TABLE IF NOT EXISTS system_stats (
     system_id     INTEGER PRIMARY KEY,
     region_id     INTEGER NOT NULL,
@@ -317,7 +318,8 @@ CREATE TABLE IF NOT EXISTS system_stats (
 CREATE INDEX IF NOT EXISTS idx_system_stats_score ON system_stats (score DESC, computed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_system_stats_region ON system_stats (region_id, score DESC);
 
--- Latest 30-day price prediction per type and region.
+-- Latest 30-day price prediction per type and region. One row is kept: the
+-- prediction is a model, not an archive.
 CREATE TABLE IF NOT EXISTS type_predictions (
     type_id           INTEGER NOT NULL,
     region_id         INTEGER NOT NULL,
@@ -347,7 +349,6 @@ CREATE TABLE IF NOT EXISTS type_predictions (
 CREATE INDEX IF NOT EXISTS idx_predictions_asof ON type_predictions (computed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_predictions_region ON type_predictions (region_id, confidence DESC);
 
--- External Zkillboard activity snapshot for the system threat page.
 CREATE TABLE IF NOT EXISTS system_zkill (
     system_id                 INTEGER PRIMARY KEY,
     computed_at               TEXT NOT NULL,
@@ -365,3 +366,96 @@ CREATE TABLE IF NOT EXISTS system_zkill (
     source                    TEXT NOT NULL DEFAULT 'zkillboard'
 );
 CREATE INDEX IF NOT EXISTS idx_system_zkill_activity ON system_zkill (activity_score DESC);
+
+CREATE TABLE IF NOT EXISTS sde_types (
+    type_id          INTEGER PRIMARY KEY,
+    name             TEXT NOT NULL,
+    group_id         INTEGER NOT NULL DEFAULT 0,
+    category_id      INTEGER NOT NULL DEFAULT 0,
+    volume           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    packaged_volume  DOUBLE PRECISION NOT NULL DEFAULT 0,
+    portion_size     INTEGER NOT NULL DEFAULT 1,
+    published        INTEGER NOT NULL DEFAULT 0,
+    base_price       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    tech_level       INTEGER NOT NULL DEFAULT 0,
+    meta_group_id    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_sde_types_name ON sde_types (name);
+
+CREATE TABLE IF NOT EXISTS sde_imports (
+    id              BIGSERIAL PRIMARY KEY,
+    build           TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    checksum        TEXT NOT NULL,
+    imported_at     TEXT NOT NULL,
+    blueprint_count INTEGER NOT NULL DEFAULT 0,
+    recipe_count    INTEGER NOT NULL DEFAULT 0,
+    type_count      INTEGER NOT NULL DEFAULT 0,
+    notes           TEXT
+);
+
+CREATE TABLE IF NOT EXISTS industry_recipe (
+    recipe_id         BIGSERIAL PRIMARY KEY,
+    blueprint_type_id INTEGER NOT NULL,
+    activity          TEXT NOT NULL,
+    output_type_id    INTEGER NOT NULL DEFAULT 0,
+    output_quantity   INTEGER NOT NULL DEFAULT 1,
+    probability       DOUBLE PRECISION NOT NULL DEFAULT 1,
+    base_time_seconds INTEGER NOT NULL DEFAULT 0,
+    max_runs          INTEGER NOT NULL DEFAULT 0,
+    sde_version       TEXT NOT NULL,
+    UNIQUE (blueprint_type_id, activity, output_type_id)
+);
+CREATE INDEX IF NOT EXISTS idx_industry_recipe_output ON industry_recipe (output_type_id, activity);
+CREATE INDEX IF NOT EXISTS idx_industry_recipe_blueprint ON industry_recipe (blueprint_type_id, activity);
+
+CREATE TABLE IF NOT EXISTS industry_recipe_input (
+    recipe_id        INTEGER NOT NULL,
+    material_type_id INTEGER NOT NULL,
+    base_quantity    DOUBLE PRECISION NOT NULL,
+    is_optional      INTEGER NOT NULL DEFAULT 0,
+    consumption_class TEXT NOT NULL DEFAULT 'material',
+    PRIMARY KEY (recipe_id, material_type_id, consumption_class)
+);
+CREATE INDEX IF NOT EXISTS idx_industry_input_material ON industry_recipe_input (material_type_id);
+
+CREATE TABLE IF NOT EXISTS industry_recipe_skill (
+    recipe_id     INTEGER NOT NULL,
+    skill_type_id INTEGER NOT NULL,
+    level         INTEGER NOT NULL,
+    PRIMARY KEY (recipe_id, skill_type_id)
+);
+
+CREATE TABLE IF NOT EXISTS industry_system_index (
+    system_id  INTEGER NOT NULL,
+    activity   TEXT NOT NULL,
+    cost_index DOUBLE PRECISION NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (system_id, activity)
+);
+
+CREATE TABLE IF NOT EXISTS industry_opportunities (
+    region_id         INTEGER NOT NULL,
+    profile_id        TEXT NOT NULL,
+    type_id           INTEGER NOT NULL,
+    blueprint_type_id INTEGER NOT NULL,
+    activity          TEXT NOT NULL DEFAULT 'manufacturing',
+    type_name         TEXT NOT NULL DEFAULT '',
+    unit_cost         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_cost        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    sell_p5           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    buy_max           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    net_sell          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    margin_pct        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    roi_pct           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    profit_per_job    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    capital           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    isk_per_hour      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    confidence        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    priced_inputs     INTEGER NOT NULL DEFAULT 0,
+    total_inputs      INTEGER NOT NULL DEFAULT 0,
+    computed_at       TEXT NOT NULL,
+    PRIMARY KEY (region_id, profile_id, type_id, blueprint_type_id)
+);
+CREATE INDEX IF NOT EXISTS idx_industry_opp_rank ON industry_opportunities (region_id, profile_id, margin_pct DESC);
+CREATE INDEX IF NOT EXISTS idx_industry_opp_roi ON industry_opportunities (region_id, profile_id, roi_pct DESC);

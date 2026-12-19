@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, csvUrl, FORGE } from '../api.js'
-import { useApi, useGroups, useMonths, useRegions } from '../hooks.js'
+import { useApi, useGroupsState, useMonths, useRegions } from '../hooks.js'
 import { isk, monthLabel, num, SERIES } from '../format.js'
 import { Card, ChartTooltip, Delta, ErrorBox, Legend, Loading, MonthSelect, RegionSelect, SortTable, Stat, TypeLink } from '../components/ui.jsx'
 
@@ -14,7 +14,7 @@ export default function MarketBrowser() {
   const months = useMonths()
   const month = params.get('month') ?? ''
   const regions = useRegions()
-  const groups = useGroups()
+  const { data: groups, error: groupsError, loading: groupsLoading, reload: reloadGroups } = useGroupsState()
   const nav = useNavigate()
 
   const setParam = (k, v) => {
@@ -41,7 +41,7 @@ export default function MarketBrowser() {
       </div>
       <div className="browser">
         <section className="card tree-card">
-          <GroupTree groups={groups} selected={gid} onSelect={go} />
+          <GroupTree groups={groups} loading={groupsLoading} error={groupsError} onRetry={reloadGroups} selected={gid} onSelect={go} />
         </section>
         <div className="grid" style={{ gap: 16 }}>
           <ErrorBox error={ov.error} />
@@ -61,7 +61,7 @@ function GroupView({ ov, regionName, onGroup, gid, region, month, reload, loadin
   // History for items in this group is fetched on demand; refresh once while it fills in.
   useEffect(() => {
     if (!gid || missingMoM === 0) return
-    const t = setTimeout(reload, 25000)
+    const t = setTimeout(() => { if (!document.hidden) reload() }, 25000)
     return () => clearTimeout(t)
   }, [gid, missingMoM, reload])
 
@@ -69,9 +69,9 @@ function GroupView({ ov, regionName, onGroup, gid, region, month, reload, loadin
     <>
       <Card>
         <div className="crumbs" style={{ marginBottom: 6 }}>
-          <a onClick={() => onGroup(0)} style={{ cursor: 'pointer' }}>Market</a>
+          <button type="button" className="link-btn" onClick={() => onGroup(0)}>Market</button>
           {ov.path?.map((g) => (
-            <span key={g.id}>› <a onClick={() => onGroup(g.id)} style={{ cursor: 'pointer' }}>{g.name}</a></span>
+            <span key={g.id}>› <button type="button" className="link-btn" onClick={() => onGroup(g.id)}>{g.name}</button></span>
           ))}
         </div>
         <div className="row spread">
@@ -82,8 +82,8 @@ function GroupView({ ov, regionName, onGroup, gid, region, month, reload, loadin
           {gid > 0 && (
             <div className="row">
               {loading && <span className="spinner" />}
-              <Link to={`/heatmap?group=${gid}`}><button className="ghost">Heatmap</button></Link>
-              <a href={csvUrl(`/groups/${gid}`, { region, month, limit: 5000 })}><button className="ghost">Export CSV</button></a>
+              <Link className="btn-link" to={`/heatmap?group=${gid}`}>Heatmap</Link>
+              <a className="btn-link" href={csvUrl(`/groups/${gid}`, { region, month, limit: 5000 })}>Export CSV</a>
             </div>
           )}
         </div>
@@ -101,14 +101,14 @@ function GroupView({ ov, regionName, onGroup, gid, region, month, reload, loadin
         <Card title={gid ? 'Subcategories' : 'Categories'} subtitle="Median price vs Jita and median month-over-month change of the items inside.">
           <div className="subgroups">
             {ov.subgroups.map((g) => (
-              <div key={g.id} className="subgroup" onClick={() => onGroup(g.id)}>
-                <div className="t">{g.name}</div>
-                <div className="small muted">{g.listed}/{g.types} listed</div>
-                <div className="row small" style={{ gap: 12, marginTop: 4 }}>
+              <button type="button" key={g.id} className="subgroup" onClick={() => onGroup(g.id)}>
+                <span className="t">{g.name}</span>
+                <span className="small muted">{g.listed}/{g.types} listed</span>
+                <span className="row small" style={{ gap: 12, marginTop: 4 }}>
                   {!isRef && <span title="median vs Jita">Jita <Delta value={g.median_vs_ref_pct} /></span>}
                   <span title="median month-over-month">MoM <Delta value={g.median_mom_pct} /></span>
-                </div>
-              </div>
+                </span>
+              </button>
             ))}
           </div>
         </Card>
@@ -196,7 +196,7 @@ function GroupTrendCard({ gid, region, regionName }) {
 }
 
 // GroupTree renders the market group hierarchy with lazy expansion.
-function GroupTree({ groups, selected, onSelect }) {
+function GroupTree({ groups, loading, error, onRetry, selected, onSelect }) {
   const [expanded, setExpanded] = useState({})
   const [filter, setFilter] = useState('')
   const { children, byId } = useMemo(() => {
@@ -228,19 +228,26 @@ function GroupTree({ groups, selected, onSelect }) {
     return keep
   }, [filter, groups, byId])
 
+  if (error) return <ErrorBox error={error} />
+  if (loading && !groups) return <Loading label="Loading categories…" />
   if (!groups) return <Loading />
-  if (!groups.length) return <div className="muted small">Market groups are not loaded yet.</div>
+  if (!groups.length) return <div className="grid" style={{ gap: 8 }}><div className="muted small">Market groups are not loaded yet.</div><div><button type="button" className="ghost small" onClick={onRetry}>Retry</button></div></div>
 
   const render = (parent, depth) => (children[parent] ?? []).filter((g) => !matches || matches[g.id]).map((g) => {
     const kids = children[g.id]
     const open = matches ? true : (expanded[g.id] ?? onPath[g.id])
     return (
       <div key={g.id}>
-        <div className={`tree-node ${selected === g.id ? 'sel' : ''}`} onClick={() => { onSelect(g.id); if (kids) setExpanded({ ...expanded, [g.id]: true }) }}>
-          <span className="caret" onClick={(e) => { e.stopPropagation(); setExpanded({ ...expanded, [g.id]: !open }) }}>
-            {kids ? (open ? '▾' : '▸') : ''}
-          </span>
-          {g.name}
+        <div className={`tree-node ${selected === g.id ? 'sel' : ''}`}>
+          {kids ? (
+            <button type="button" className="caret" aria-label={open ? `Collapse ${g.name}` : `Expand ${g.name}`} aria-expanded={open}
+              onClick={() => setExpanded({ ...expanded, [g.id]: !open })}>
+              {open ? '▾' : '▸'}
+            </button>
+          ) : <span className="caret" aria-hidden="true" />}
+          <button type="button" className="tree-label" onClick={() => { onSelect(g.id); if (kids) setExpanded({ ...expanded, [g.id]: true }) }}>
+            {g.name}
+          </button>
         </div>
         {kids && open && <div className="tree-children">{render(g.id, depth + 1)}</div>}
       </div>
@@ -249,8 +256,11 @@ function GroupTree({ groups, selected, onSelect }) {
 
   return (
     <div className="tree">
-      <input placeholder="Filter categories…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: '100%', marginBottom: 8 }} />
-      <div className={`tree-node ${selected === 0 ? 'sel' : ''}`} onClick={() => onSelect(0)}><span className="caret" />All categories</div>
+      <input placeholder="Filter categories…" aria-label="Filter categories" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: '100%', marginBottom: 8 }} />
+      <div className={`tree-node ${selected === 0 ? 'sel' : ''}`}>
+        <span className="caret" aria-hidden="true" />
+        <button type="button" className="tree-label" onClick={() => onSelect(0)}>All categories</button>
+      </div>
       {render(0, 0)}
     </div>
   )

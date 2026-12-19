@@ -91,7 +91,7 @@ export default function Economics() {
           <h1>Economics</h1>
           <p>The wider New Eden economy from the <a href="https://www.eveonline.com/news" target="_blank" rel="noreferrer">Monthly Economic Report</a> raw data published by Fenris Creations (FC, formerly CCP): ISK money supply, mining of ore, ice, moon materials and gas, production, destruction, ISK sinks and faucets and CCP’s price indices. Imported automatically each month.</p>
         </div>
-        <label className="field">Range<Seg value={range} onChange={setRange} options={RANGES} /></label>
+          <div className="field"><span>Range</span><Seg value={range} onChange={setRange} options={RANGES} /></div>
       </div>
       <nav className="tabs" aria-label="Economics sections">
         {ECON_SECTIONS.map(([s, l]) => (

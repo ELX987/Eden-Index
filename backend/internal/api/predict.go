@@ -8,21 +8,56 @@ import (
 	"eden-index/internal/service"
 )
 
-// predictionRoutes registers the price-prediction endpoints.
+// predictionRoutes registers the price-prediction endpoints. GET is a
+// read-only computed preview; POST persists the prediction snapshot.
 func (s *Server) predictionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/prediction/{typeId}/{regionId}", s.predictionDetail)
+	mux.HandleFunc("POST /api/v1/prediction/{typeId}/{regionId}", s.predictionRefresh)
 	mux.HandleFunc("GET /api/v1/predictions", s.predictionList)
 }
 
-func (s *Server) predictionDetail(w http.ResponseWriter, r *http.Request) {
-	typeID, err := strconv.Atoi(r.PathValue("typeId"))
+func predictionIDs(r *http.Request) (typeID, regionID int, ok bool) {
+	var err error
+	typeID, err = strconv.Atoi(r.PathValue("typeId"))
 	if err != nil || typeID <= 0 {
-		writeErr(w, http.StatusNotFound, "unknown type")
+		return 0, 0, false
+	}
+	regionID, err = strconv.Atoi(r.PathValue("regionId"))
+	if err != nil || regionID <= 0 {
+		return 0, 0, false
+	}
+	return typeID, regionID, true
+}
+
+func (s *Server) predictionDetail(w http.ResponseWriter, r *http.Request) {
+	typeID, regionID, ok := predictionIDs(r)
+	if !ok {
+		if _, err := strconv.Atoi(r.PathValue("typeId")); err != nil {
+			writeErr(w, http.StatusNotFound, "unknown type")
+		} else {
+			writeErr(w, http.StatusNotFound, "unknown region")
+		}
 		return
 	}
-	regionID, err := strconv.Atoi(r.PathValue("regionId"))
-	if err != nil || regionID <= 0 {
-		writeErr(w, http.StatusNotFound, "unknown region")
+	p, err := s.analysis.PredictPrice(r.Context(), typeID, regionID)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	// GET is read-only: the preview is computed without storing a snapshot.
+	writeJSON(w, http.StatusOK, p)
+}
+
+// predictionRefresh is the explicit action that computes and stores a
+// prediction snapshot.
+func (s *Server) predictionRefresh(w http.ResponseWriter, r *http.Request) {
+	typeID, regionID, ok := predictionIDs(r)
+	if !ok {
+		if _, err := strconv.Atoi(r.PathValue("typeId")); err != nil {
+			writeErr(w, http.StatusNotFound, "unknown type")
+		} else {
+			writeErr(w, http.StatusNotFound, "unknown region")
+		}
 		return
 	}
 	p, err := s.analysis.PredictPrice(r.Context(), typeID, regionID)
@@ -32,6 +67,8 @@ func (s *Server) predictionDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.db.RecordPrediction(r.Context(), *p); err != nil {
 		log.Printf("store prediction: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not store prediction")
+		return
 	}
 	writeJSON(w, http.StatusOK, p)
 }

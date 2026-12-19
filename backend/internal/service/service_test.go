@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,28 +74,62 @@ func TestStoreAndAnalysisSQLite(t *testing.T) {
 }
 
 // Set EDEN_TEST_PG_DSN to a scratch PostgreSQL database to run the same
-// checks against Postgres (tables are dropped first).
+// checks against Postgres. Every table in the current schema is dropped before
+// and after the test so repeated or parallel runs stay isolated.
 func TestStoreAndAnalysisPostgres(t *testing.T) {
 	dsn := os.Getenv("EDEN_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("EDEN_TEST_PG_DSN not set")
 	}
-	raw, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tbl := range []string{"regions", "market_groups", "types", "market_snapshots", "market_history", "history_status", "tracked_types", "job_runs", "ingest_errors", "kv"} {
-		if _, err := raw.Exec("DROP TABLE IF EXISTS " + tbl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw.Close()
+	resetPostgresTables(t, dsn, true)
 	db, err := NewDatabase("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	t.Cleanup(func() { resetPostgresTables(t, dsn, false) })
 	testStoreAndAnalysis(t, db)
+}
+
+func resetPostgresTables(t *testing.T, dsn string, skipUnavailable bool) {
+	t.Helper()
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := raw.PingContext(ctx); err != nil {
+		if skipUnavailable {
+			t.Skipf("EDEN_TEST_PG_DSN set but PostgreSQL unavailable: %v", err)
+		}
+		t.Fatalf("reset postgres: ping: %v", err)
+	}
+	rows, err := raw.QueryContext(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
+	if err != nil {
+		t.Fatalf("list postgres tables: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatalf("scan postgres table: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatalf("list postgres tables: %v", err)
+	}
+	rows.Close()
+	for _, tbl := range tables {
+		ident := `"` + strings.ReplaceAll(tbl, `"`, `""`) + `"`
+		if _, err := raw.ExecContext(ctx, `DROP TABLE IF EXISTS `+ident+` CASCADE`); err != nil {
+			t.Fatalf("drop postgres table %s: %v", tbl, err)
+		}
+	}
 }
 
 func testStoreAndAnalysis(t *testing.T, db *Database) {

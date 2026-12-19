@@ -1,12 +1,12 @@
 // Personal data that lives only in this browser (localStorage): the watchlist
-// and price alerts. Nothing here is sent to or stored on the server; the
-// server is only asked for public prices.
+// and price alerts. Only item type IDs are sent in public price/index requests;
+// no account, name or personal data is uploaded.
 import { useEffect, useState } from 'react'
 
 const WATCH_KEY = 'eden.watchlist'
 const ALERT_KEY = 'eden.alerts'
 const EVENT = 'eden-local'
-const MAX_WATCH = 500
+export const MAX_WATCH = 200
 const MAX_ALERTS = 200
 
 function read(key) {

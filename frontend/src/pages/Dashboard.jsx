@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, FORGE } from '../api.js'
 import { useApi, useMonths, usePersistentState, useRegions, useTypeNames } from '../hooks.js'
-import { useWatchlist } from '../local.js'
+import { useWatchlist, watchlist } from '../local.js'
 import { ago, divergeColor, isk, monthLabel, num, pct, SERIES } from '../format.js'
 import { bubbleTitle, defaultBubbles, defaultConfig, loadConfig, moveBubble, newId, newTab, saveConfig } from '../dashboardConfig.js'
 import { Bubble, LayoutSettings, TabBar } from '../components/dashboard.jsx'
@@ -25,7 +25,8 @@ export default function Dashboard() {
   // The basket is the site-wide one, or this browser's own watchlist.
   const [basketSource, setBasketSource] = usePersistentState('basket.source', 'server')
   const mine = useWatchlist()
-  const mineIds = mine.map((w) => w.type_id).slice(0, 200)
+  const mineIds = mine.map((w) => w.type_id).slice(0, watchlist.max)
+  const overCap = mine.length > watchlist.max
   const useMine = basketSource === 'mine' && mineIds.length > 0
   const mineKey = useMine ? mineIds.join(',') : ''
   const index = useApi(() => api.index({ months: 12, types: useMine ? mineIds : undefined }), [mineKey])
@@ -69,7 +70,7 @@ export default function Dashboard() {
     'stat-history': () => <Stat label="History rows" value={num(st?.counts?.market_history)} sub={`${num(st?.counts?.market_snapshots)} order-book rows`} />,
     'eden-index': () => <EdenIndexCard data={index.data} loading={index.loading} error={index.error} />,
     'index-trend': () => <IndexTrend data={index.data} />,
-    basket: () => <BasketCard inflation={inflation} picker={basketPicker} mine={useMine} empty={basketSource === 'mine' && !mineIds.length} />,
+    basket: () => <BasketCard inflation={inflation} picker={basketPicker} mine={useMine} empty={basketSource === 'mine' && !mineIds.length} error={index.error} loading={index.loading} />,
     movers: () => <MoversCard regions={regions} />,
     'hub-board': () => <HubBoardCard />,
   }
@@ -88,6 +89,12 @@ export default function Dashboard() {
           <p>Regional price differences and month-over-month movement across every region with a market, including nullsec, Pochven and Zarzakh. All prices come from public ESI order books and trade history.</p>
         </div>
       </div>
+
+      {basketSource === 'mine' && overCap && (
+        <div className="notice" role="status">
+          Your watchlist has {mine.length} items; only the first {watchlist.max} are used as the dashboard basket (API limit per request).
+        </div>
+      )}
 
       {firstRun && (
         <div className="notice">
@@ -142,10 +149,11 @@ function nextVisibleDelta(bubbles, id, step) {
   return 0
 }
 
-function BasketCard({ inflation, picker, mine, empty }) {
+function BasketCard({ inflation, picker, mine, empty, error, loading }) {
   return (
     <Card title="Jita basket price level" actions={picker}
       subtitle={`Volume-weighted monthly average of ${mine ? 'your watchlist (stored in this browser)' : 'the site basket'} in The Forge, indexed to the first month (=100).`}>
+      <ErrorBox error={error} />
       {empty ? <div className="empty">Your watchlist is empty. <Link to="/watchlist">Add items or import a CSV</Link>.</div> : inflation.length ? (
         <ResponsiveContainer width="100%" height={260}>
           <LineChart data={inflation} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
@@ -157,7 +165,7 @@ function BasketCard({ inflation, picker, mine, empty }) {
             <Line dataKey="index" name="Basket index" stroke="var(--series-1)" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
           </LineChart>
         </ResponsiveContainer>
-      ) : <Loading label="Waiting for trade history" />}
+      ) : error ? null : loading ? <Loading label="Waiting for trade history" /> : <div className="empty">No basket history yet.</div>}
     </Card>
   )
 }
