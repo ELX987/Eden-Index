@@ -138,6 +138,7 @@ export const api = {
   industry: {
     profiles: () => request('/industry/profiles'),
     overview: (params) => request(`/industry/overview${qs(params)}`),
+    region: (params) => request(`/industry/region${qs(params)}`),
     recipes: (params) => request(`/industry/recipes${qs(params)}`),
     item: (typeId) => request(`/industry/items/${typeId}`),
     cost: (body) => request('/industry/cost', { method: 'POST', body: JSON.stringify(body) }),
@@ -146,6 +147,7 @@ export const api = {
     history: (params) => request(`/industry/history${qs(params)}`),
     forecast: (params) => request(`/industry/forecast${qs(params)}`),
     plan: (body) => request('/industry/plan', { method: 'POST', body: JSON.stringify(body) }),
+    basket: (body) => request('/industry/basket', { method: 'POST', body: JSON.stringify(body) }),
     bpcValue: (blueprintId, params) => request(`/industry/blueprints/${blueprintId}/bpc-value${qs(params)}`),
   },
 }

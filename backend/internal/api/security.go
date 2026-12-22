@@ -151,7 +151,7 @@ func requestCost(r *http.Request) float64 {
 	case strings.HasPrefix(p, "/api/v1/industry/"):
 		switch {
 		case strings.HasSuffix(p, "/overview"), strings.HasSuffix(p, "/margin"),
-			strings.HasSuffix(p, "/forecast"), strings.HasSuffix(p, "/bpc-value"):
+			strings.HasSuffix(p, "/forecast"), strings.HasSuffix(p, "/bpc-value"), strings.HasSuffix(p, "/region"):
 			return 3
 		default:
 			// Cheap, cached/static lookups: profiles, recipes, items, history.

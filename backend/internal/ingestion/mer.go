@@ -355,6 +355,21 @@ var merSpecs = []csvSpec{
 var miningMetrics = []string{"asteroid_volume_mined", "gas_volume_mined", "ice_volume_mined", "moon_volume_mined",
 	"asteroid_volume_wasted", "gas_volume_wasted", "ice_volume_wasted", "moon_volume_wasted"}
 
+// merLegacyFileNames maps renamed CSVs from older reports (e.g. early 2026
+// used numbered prefixes) onto the canonical names in merSpecs. Without this
+// the importer logs "missing from report" and skips real data.
+var merLegacyFileNames = map[string]string{
+	"0_mining_production_destruction.csv": "mining_production_destruction.csv",
+	"1_key_economic_figures_by_region.csv": "key_economic_figures_by_region.csv",
+}
+
+func canonicalMERFileName(name string) string {
+	if canonical, ok := merLegacyFileNames[name]; ok {
+		return canonical
+	}
+	return name
+}
+
 // importMonth imports one report. full also imports the multi-year history
 // files (only needed from the newest report, which contains all of it).
 func (m *MERImporter) importMonth(ctx context.Context, rep JobReporter, month time.Time, full bool) error {
@@ -370,9 +385,12 @@ func (m *MERImporter) importMonth(ctx context.Context, rep JobReporter, month ti
 	defer zr.Close()
 	files := map[string]merFile{}
 	for _, f := range zr.File {
-		name := f.Name[strings.LastIndex(f.Name, "/")+1:]
-		if strings.HasSuffix(name, ".csv") {
-			files[name] = f
+		rawName := f.Name[strings.LastIndex(f.Name, "/")+1:]
+		if strings.HasSuffix(rawName, ".csv") {
+			name := canonicalMERFileName(rawName)
+			if _, exists := files[name]; !exists || rawName == name {
+				files[name] = f
+			}
 		}
 	}
 	return m.importFiles(ctx, rep, month, files, full)
@@ -418,7 +436,10 @@ func (m *MERImporter) localMonths() (map[time.Time]map[string]merFile, error) {
 			}
 			for _, f := range list {
 				if !f.IsDir() && strings.HasSuffix(f.Name(), ".csv") {
-					files[f.Name()] = diskFile(filepath.Join(dir, f.Name()))
+					name := canonicalMERFileName(f.Name())
+					if _, exists := files[name]; !exists || f.Name() == name {
+						files[name] = diskFile(filepath.Join(dir, f.Name()))
+					}
 				}
 			}
 		}

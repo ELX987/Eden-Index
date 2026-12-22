@@ -27,6 +27,8 @@ export default function Appraisal() {
   const [res, setRes] = useState(null)
   const [lastRun, setLastRun] = useState(null)
   const [history, setHistory] = useState({ loading: false, data: null, error: null })
+  const [showBuild, setShowBuild] = useState(false)
+  const [basket, setBasket] = useState({ loading: false, data: null, error: null })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const [basis, setBasis] = usePersistentState('appraisal.basis', 'buy')
@@ -57,6 +59,8 @@ export default function Appraisal() {
       const r = await api.appraisal(text, loc, opt, ctrl.signal)
       if (seq !== runSeq.current) return
       setRes(r)
+      setShowBuild(false)
+      setBasket({ loading: false, data: null, error: null })
       setHistory({ loading: true, data: null, error: null })
       setLastRun({ text, location: loc, percent: r.price_percent ?? opt.price_percent })
     } catch (e) {
@@ -86,6 +90,17 @@ export default function Appraisal() {
       })
     return () => { cancelled = true; ctrl.abort() }
   }, [lastRun, historyDays])
+
+  useEffect(() => {
+    if (!showBuild || !res?.items?.length) return undefined
+    let cancelled = false
+    api.industry.basket({
+      items: res.items.map((it) => ({ type_id: it.type_id, quantity: it.qty })),
+      profile: 'npc-max', location_id: res.location_id, mode: 'direct',
+    }).then((data) => { if (!cancelled) setBasket({ loading: false, data, error: null }) })
+      .catch((e) => { if (!cancelled) setBasket({ loading: false, data: null, error: e }) })
+    return () => { cancelled = true }
+  }, [showBuild, res])
 
   const clear = () => {
     runSeq.current += 1
@@ -173,6 +188,49 @@ export default function Appraisal() {
           )}
         </div>
       </div>
+
+      {res && (
+        <Card
+          title="Build vs buy"
+          subtitle="What this basket would cost to produce under the default max-skills NPC assumption profile, compared with its market value at the selected location. Open the Industry calculator for custom ME/TE, structure and fees."
+          actions={<Seg value={showBuild ? 'build' : 'market'} onChange={(v) => { const next = v === 'build'; setShowBuild(next); if (next) setBasket({ loading: true, data: null, error: null }) }} options={[['market', 'Market'], ['build', 'Build cost']]} />}
+        >
+          {!showBuild && <div className="small muted">Switch to Build cost to cost every buildable item in this basket from SDE recipes and the current order book.</div>}
+          {showBuild && basket.loading && !basket.data && <Loading label="Costing build inputs…" />}
+          {showBuild && basket.error && <ErrorBox error={basket.error} />}
+          {showBuild && basket.data && (
+            <>
+              <div className="grid grid-4">
+                <div className="stat"><div className="stat-label">Buildable lines</div><div className="stat-value">{basket.data.buildable_items} / {basket.data.lines.length}</div><div className="stat-sub">{basket.data.total_items.toLocaleString()} units in basket</div></div>
+                <div className="stat"><div className="stat-label">Total build cost</div><div className="stat-value">{isk(basket.data.total_build_cost)}</div><div className="stat-sub">direct inputs · {basket.data.mode}</div></div>
+                <div className="stat"><div className="stat-label">Buildable net sell value</div><div className="stat-value">{isk(basket.data.buildable_market_value)}</div><div className="stat-sub">after sales tax and broker fee</div></div>
+                <div className="stat"><div className="stat-label">Build vs buy spread</div><div className="stat-value" style={{ color: basket.data.savings >= 0 ? 'var(--good)' : 'var(--bad)' }}>{isk(basket.data.savings)}</div><div className="stat-sub">{pct(basket.data.savings_pct)} vs net market value</div></div>
+              </div>
+              {basket.data.warnings?.length > 0 && <div className="notice" style={{ marginTop: 8 }}>{basket.data.warnings.join(' ')}</div>}
+              <SortTable
+                rows={basket.data.lines.filter((l) => l.buildable)}
+                rowKey={(r) => r.type_id}
+                initialSort="savings"
+                pageSize={25}
+                filterKey="type_name"
+                filterPlaceholder="Filter buildable items…"
+                empty="No buildable items in this basket."
+                columns={[
+                  { key: 'type_name', label: 'Item', className: 'name', render: (r) => <TypeLink id={r.type_id} name={r.type_name} size={20} /> },
+                  { key: 'quantity', label: 'Qty', num: true, render: (r) => r.quantity.toLocaleString() },
+                  { key: 'unit_cost', label: 'Unit build cost', num: true, render: (r) => isk(r.unit_cost, 2) },
+                  { key: 'build_cost', label: 'Build total', num: true, render: (r) => isk(r.build_cost) },
+                  { key: 'net_sell', label: 'Net sell total', num: true, render: (r) => isk(r.net_sell) },
+                  { key: 'margin_pct', label: 'Margin', num: true, render: (r) => <span style={{ color: r.margin_pct >= 0 ? 'var(--good)' : 'var(--bad)' }}>{pct(r.margin_pct)}</span> },
+                  { key: 'savings', label: 'Savings', num: true, render: (r) => <span style={{ color: r.savings >= 0 ? 'var(--good)' : 'var(--bad)' }}>{isk(r.savings)}</span> },
+                  { key: 'confidence', label: 'Confidence', num: true, render: (r) => `${Math.round(r.confidence)}%` },
+                ]}
+              />
+              {basket.data.lines.some((l) => !l.buildable) && <div className="small muted" style={{ marginTop: 8 }}>Not buildable: {basket.data.lines.filter((l) => !l.buildable).map((l) => l.type_name).slice(0, 12).join(', ')}</div>}
+            </>
+          )}
+        </Card>
+      )}
 
       {res && (
         <Card

@@ -317,7 +317,9 @@ type SDEType struct {
 	TypeID         int     `json:"type_id"`
 	Name           string  `json:"name"`
 	GroupID        int     `json:"group_id"`
+	GroupName      string  `json:"group_name"`
 	CategoryID     int     `json:"category_id"`
+	CategoryName   string  `json:"category_name"`
 	Volume         float64 `json:"volume"`
 	PackagedVolume float64 `json:"packaged_volume"`
 	PortionSize    int     `json:"portion_size"`
@@ -325,6 +327,9 @@ type SDEType struct {
 	BasePrice      float64 `json:"base_price"`
 	TechLevel      int     `json:"tech_level"`
 	MetaGroupID    int     `json:"meta_group_id"`
+	MetaLevel      int     `json:"meta_level"`
+	MarketGroupID  int     `json:"market_group_id"`
+	SpecialEdition bool    `json:"special_edition"`
 }
 
 // SDEImport records one static-data import for auditability.

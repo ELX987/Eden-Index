@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -254,12 +255,21 @@ func (i *Ingestor) scanContractRegion(ctx context.Context, regionID int, scanAt 
 func (i *Ingestor) fetchContractItems(ctx context.Context, id int64) ([]service.ContractItem, error) {
 	first, resp, err := i.ESI.PublicContractItemsPage(ctx, id, 1)
 	if err != nil {
+		// ESI occasionally answers 200 with an empty body for an expired or
+		// accepted contract. Treat that as "no items" instead of logging an
+		// EOF error and retrying the same contract forever.
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	all := first
 	for p := 2; resp != nil && p <= resp.Pages; p++ {
 		page, _, err := i.ESI.PublicContractItemsPage(ctx, id, p)
 		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				break
+			}
 			return nil, err
 		}
 		all = append(all, page...)

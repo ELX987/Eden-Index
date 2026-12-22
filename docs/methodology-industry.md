@@ -251,3 +251,20 @@ thin names. Bottlenecks rank the largest cost nodes.
   `industry.go`; HTTP handlers in `backend/internal/api/industry.go`.
 - Related docs: [README](../README.md), [OPERATIONS](OPERATIONS.md),
   [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md).
+
+
+## Basket build cost and region summaries
+
+- `POST /api/v1/industry/basket` costs each buildable line in a mixed basket with the same cost engine, then compares it with the selected location's net sell value. Non-buildable lines are listed with a reason and excluded from savings.
+- `GET /api/v1/industry/region` joins `industry_system_index` to `solar_systems` for the region's per-activity SCI summary and lowest-cost manufacturing systems, and returns the region's top direct-cost opportunities.
+- Appraisal's build-vs-buy toggle uses the `npc-max` profile and the selected hub/region order book; open the calculator for custom ME/TE, structure, rigs and fees.
+- `GET /api/v1/industry/margin?format=csv` exports the same ranked rows as the JSON response with `X-Export-Rows` metadata.
+
+
+## Opportunity eligibility filter
+
+Margins & Opportunities only includes regularly buildable types: T1/T2/T3 ships (subcaps, capitals, supercapitals), T1/T2 modules, charges, drones, fighters, rigs, T3 subsystems, construction/structure/capital components, reaction products/fuel blocks/boosters and Upwell/flex/deployable/sovereignty/orbital structures. The filter excludes SDE meta groups Storyline (3), Faction (4), Officer (5), Deadspace (6), Abyssal (15), Premium (17), Limited Time/event (19), Structure Faction (52) and Aberrant (63), plus special-edition market groups, civilian/Frostline/Spectre event items, defunct/expired/old/tournament names and unpublished types. `GET /api/v1/industry/margin?category=...` filters server-side and returns the available categories.
+
+Individual item pages show dismissible location cautions for true capitals (not buildable in high-sec), supercapitals (Sov-null Sotiyo with Standup Supercapital Shipyard) and reaction recipes (refinery in low/null/wormhole/Pochven). The cautions are stored per item in browser localStorage when hidden.
+
+Production Plans is intentionally browser-side for stored state: the `/industry/plan` API endpoint is stateless and read-only; saved plans, names and CSV/JSON exports live only in the browser (localStorage and local downloads).

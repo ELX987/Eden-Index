@@ -301,10 +301,15 @@ type IndustryItemSummary struct {
 	BlueprintName   string              `json:"blueprint_name,omitempty"`
 	TechLevel       int                 `json:"tech_level"`
 	GroupID         int                 `json:"group_id"`
+	GroupName       string              `json:"group_name,omitempty"`
+	CategoryID      int                 `json:"category_id,omitempty"`
+	CategoryName    string              `json:"category_name,omitempty"`
+	RegularBuild    bool                `json:"regular_build"`
 	IsBlueprint     bool                `json:"is_blueprint"`
 	Recipe          *RecipeView         `json:"recipe,omitempty"`
 	Direct          *IndustryCostResult `json:"direct,omitempty"`
 	FullChain       *IndustryCostResult `json:"full_chain,omitempty"`
+	Cautions        []IndustryCaution   `json:"cautions,omitempty"`
 	SDEVersion      string              `json:"sde_version"`
 	Warnings        []string            `json:"warnings,omitempty"`
 }
@@ -319,9 +324,15 @@ func (ind *Industry) ItemSummary(ctx context.Context, typeID int) (*IndustryItem
 		return nil, fmt.Errorf("%w: type_id is required", ErrInvalidInput)
 	}
 	summary := &IndustryItemSummary{TypeID: typeID, TypeName: g.typeName(typeID), SDEVersion: g.Version}
+	var meta SDEType
 	if t, ok := g.Types[typeID]; ok {
+		meta = t
 		summary.TechLevel = t.TechLevel
 		summary.GroupID = t.GroupID
+		summary.GroupName = t.GroupName
+		summary.CategoryID = t.CategoryID
+		summary.CategoryName = t.CategoryName
+		summary.RegularBuild = isRegularlyBuildable(t)
 	}
 	// Direct recipe for this product, or if a blueprint was requested, the
 	// blueprint's manufacturing recipe.
@@ -357,6 +368,16 @@ func (ind *Industry) ItemSummary(ctx context.Context, typeID int) (*IndustryItem
 	productID := recipe.OutputTypeID
 	summary.TypeID = productID
 	summary.TypeName = g.typeName(productID)
+	if pt, ok := g.Types[productID]; ok {
+		meta = pt
+		summary.TechLevel = pt.TechLevel
+		summary.GroupID = pt.GroupID
+		summary.GroupName = pt.GroupName
+		summary.CategoryID = pt.CategoryID
+		summary.CategoryName = pt.CategoryName
+		summary.RegularBuild = isRegularlyBuildable(pt)
+	}
+	summary.Cautions = IndustryCautionsFor(meta, recipe.Activity)
 	if direct, err := ind.ComputeCost(ctx, IndustryCostRequest{TypeID: productID, Mode: "direct", Profile: "npc-max", Quantity: 1}); err == nil {
 		summary.Direct = direct
 	}
@@ -376,6 +397,7 @@ type OpportunityOptions struct {
 	RegionID  int
 	ProfileID string
 	Sort      string
+	Category  string
 	Limit     int
 	Recompute bool
 }
@@ -400,15 +422,37 @@ func (ind *Industry) Opportunities(ctx context.Context, opt OpportunityOptions) 
 			return nil, err
 		}
 	}
-	rows, err := ind.DB.ListIndustryOpportunities(ctx, opt.RegionID, opt.ProfileID, opt.Sort, opt.Limit)
+	g, err := ind.Graph(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 && !opt.Recompute {
+	listFiltered := func() ([]IndustryOpportunity, bool, error) {
+		rows, err := ind.DB.ListIndustryOpportunities(ctx, opt.RegionID, opt.ProfileID, opt.Sort, opt.Category, opt.Limit)
+		if err != nil {
+			return nil, false, err
+		}
+		out := rows[:0]
+		removed := false
+		for _, r := range rows {
+			if g.IsRegularlyBuildable(r.TypeID) {
+				if opt.Category == "" || strings.EqualFold(r.CategoryName, opt.Category) {
+					out = append(out, r)
+				}
+			} else {
+				removed = true
+			}
+		}
+		return out, removed, nil
+	}
+	rows, removed, err := listFiltered()
+	if err != nil {
+		return nil, err
+	}
+	if (len(rows) == 0 || removed) && !opt.Recompute {
 		if _, err := ind.ComputeOpportunities(ctx, opt.RegionID, opt.ProfileID); err != nil {
 			return nil, err
 		}
-		rows, err = ind.DB.ListIndustryOpportunities(ctx, opt.RegionID, opt.ProfileID, opt.Sort, opt.Limit)
+		rows, _, err = listFiltered()
 		if err != nil {
 			return nil, err
 		}
@@ -449,7 +493,7 @@ func (ind *Industry) ComputeOpportunities(ctx context.Context, regionID int, pro
 	asOf := ind.LatestSnapshotDay(ctx, regionID)
 	var rows []IndustryOpportunity
 	for productID, recipe := range g.PrimaryByOutput {
-		if recipe.OutputTypeID == 0 {
+		if recipe.OutputTypeID == 0 || !g.IsRegularlyBuildable(productID) {
 			continue
 		}
 		// Require an output market price; this also skips non-market items.
@@ -491,8 +535,8 @@ func (ind *Industry) ComputeOpportunities(ctx context.Context, regionID int, pro
 		}
 		return rows[i].TypeID < rows[j].TypeID
 	})
-	if len(rows) > 2000 {
-		rows = rows[:2000]
+	if len(rows) > 10000 {
+		rows = rows[:10000]
 	}
 	if err := ind.DB.ReplaceIndustryOpportunities(ctx, regionID, profileID, rows); err != nil {
 		return 0, err
@@ -1161,4 +1205,315 @@ func (ind *Industry) BPCValue(ctx context.Context, blueprintID int, me, te, runs
 		Profile: prof, Invention: invDetail, Confidence: confidence,
 		Assumptions: assumptions, Warnings: warnings, AsOf: cost.AsOf, SDEVersion: cost.SDEVersion,
 	}, nil
+}
+
+
+// IndustryRegionActivity summarizes SCI for one activity across a region.
+type IndustryRegionActivity struct {
+	Activity    string  `json:"activity"`
+	Systems     int     `json:"systems"`
+	AvgIndex    float64 `json:"avg_cost_index"`
+	MinIndex    float64 `json:"min_cost_index"`
+	MaxIndex    float64 `json:"max_cost_index"`
+}
+
+// IndustryRegionSystem is one system ranked by manufacturing cost index.
+type IndustryRegionSystem struct {
+	SystemID      int      `json:"system_id"`
+	SystemName    string   `json:"system_name"`
+	Security      float64  `json:"security"`
+	Manufacturing *float64 `json:"manufacturing"`
+	Reaction      *float64 `json:"reaction"`
+	Invention     *float64 `json:"invention"`
+}
+
+// IndustryRegionSummary powers the Industry card on region pages.
+type IndustryRegionSummary struct {
+	RegionID        int                     `json:"region_id"`
+	ProfileID       string                  `json:"profile_id"`
+	SDEImported     bool                    `json:"sde_imported"`
+	SDEVersion      string                  `json:"sde_version,omitempty"`
+	AsOf            string                  `json:"as_of,omitempty"`
+	Activities      []IndustryRegionActivity `json:"activities"`
+	Systems         []IndustryRegionSystem  `json:"systems"`
+	TopOpportunities []IndustryOpportunity  `json:"top_opportunities"`
+	Notes           []string                `json:"notes,omitempty"`
+}
+
+// RegionSummary returns local system cost indices and top build opportunities
+// for a region. SCI comes from solar_systems joined to industry_system_index.
+func (ind *Industry) RegionSummary(ctx context.Context, regionID int, profileID string) (*IndustryRegionSummary, error) {
+	if regionID <= 0 {
+		regionID = ReferenceRegion
+	}
+	if profileID == "" {
+		profileID = "npc-max"
+	}
+	if _, ok := IndustryProfileByID(profileID); !ok {
+		return nil, fmt.Errorf("%w: unknown profile %q", ErrInvalidInput, profileID)
+	}
+	g, err := ind.Graph(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &IndustryRegionSummary{
+		RegionID: regionID, ProfileID: profileID, SDEImported: g.Import != nil,
+		SDEVersion: g.Version, Activities: []IndustryRegionActivity{}, Systems: []IndustryRegionSystem{},
+		TopOpportunities: []IndustryOpportunity{},
+	}
+	rows, err := ind.DB.query(ctx, `SELECT i.activity, COUNT(*), AVG(i.cost_index), MIN(i.cost_index), MAX(i.cost_index)
+		FROM industry_system_index i JOIN solar_systems s ON s.system_id=i.system_id
+		WHERE s.region_id=? GROUP BY i.activity ORDER BY i.activity`, regionID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var a IndustryRegionActivity
+		if err := rows.Scan(&a.Activity, &a.Systems, &a.AvgIndex, &a.MinIndex, &a.MaxIndex); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out.Activities = append(out.Activities, a)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Top systems by lowest manufacturing cost index.
+	rows, err = ind.DB.query(ctx, `SELECT s.system_id, s.name, s.security,
+		MAX(CASE WHEN i.activity='manufacturing' THEN i.cost_index END) AS mfg,
+		MAX(CASE WHEN i.activity='reaction' THEN i.cost_index END) AS rxn,
+		MAX(CASE WHEN i.activity='invention' THEN i.cost_index END) AS inv
+		FROM solar_systems s LEFT JOIN industry_system_index i ON i.system_id=s.system_id
+		WHERE s.region_id=? GROUP BY s.system_id, s.name, s.security
+		HAVING MAX(CASE WHEN i.activity='manufacturing' THEN i.cost_index END) IS NOT NULL
+		ORDER BY MAX(CASE WHEN i.activity='manufacturing' THEN i.cost_index END) ASC, s.security DESC, s.name ASC LIMIT 8`, regionID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var r IndustryRegionSystem
+		var mfg, rxn, inv sql.NullFloat64
+		if err := rows.Scan(&r.SystemID, &r.SystemName, &r.Security, &mfg, &rxn, &inv); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		r.Manufacturing, r.Reaction, r.Invention = ptrFloat(mfg), ptrFloat(rxn), ptrFloat(inv)
+		out.Systems = append(out.Systems, r)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out.Activities) == 0 {
+		out.Notes = append(out.Notes, "No system cost indices are stored for this region yet; run the industry job after the system reference data is loaded.")
+	}
+	if g.Import == nil {
+		out.Notes = append(out.Notes, "Static data has not been imported; run the sde job to enable build opportunities.")
+	} else {
+		opps, err := ind.Opportunities(ctx, OpportunityOptions{RegionID: regionID, ProfileID: profileID, Sort: "margin", Limit: 8})
+		if err != nil {
+			out.Notes = append(out.Notes, "Could not load build opportunities: "+err.Error())
+		} else {
+			out.TopOpportunities = opps
+			out.AsOf = ind.LatestSnapshotDay(ctx, regionID)
+		}
+	}
+	return out, nil
+}
+
+// IndustryBasketItemRequest is one basket line for build-vs-buy appraisal.
+type IndustryBasketItemRequest struct {
+	TypeID   int `json:"type_id"`
+	Quantity int `json:"quantity"`
+}
+
+// IndustryBasketRequest asks for the cost to build a mixed basket.
+type IndustryBasketRequest struct {
+	Items      []IndustryBasketItemRequest `json:"items"`
+	Profile    string                      `json:"profile"`
+	Overrides  *IndustryOverrides          `json:"overrides,omitempty"`
+	RegionID   int                         `json:"region_id,omitempty"`
+	LocationID int                         `json:"location_id,omitempty"`
+	PriceBasis string                      `json:"price_basis,omitempty"`
+	Mode       string                      `json:"mode,omitempty"`
+}
+
+type IndustryBasketLine struct {
+	TypeID        int     `json:"type_id"`
+	TypeName      string  `json:"type_name"`
+	Quantity      int     `json:"quantity"`
+	Buildable     bool    `json:"buildable"`
+	UnitCost      float64 `json:"unit_cost"`
+	BuildCost     float64 `json:"build_cost"`
+	SellP5        float64 `json:"sell_p5"`
+	BuyMax        float64 `json:"buy_max"`
+	MarketSell    float64 `json:"market_sell"`
+	MarketBuy     float64 `json:"market_buy"`
+	NetSell       float64 `json:"net_sell"`
+	Savings       float64 `json:"savings"`
+	MarginPct     float64 `json:"margin_pct"`
+	Confidence    float64 `json:"confidence"`
+	Error         string  `json:"error,omitempty"`
+}
+
+type IndustryBasketResult struct {
+	LocationID         int                   `json:"location_id"`
+	RegionID           int                   `json:"region_id"`
+	Profile            IndustryProfile       `json:"profile"`
+	Mode               string                `json:"mode"`
+	SDEVersion         string                `json:"sde_version"`
+	AsOf               string                `json:"as_of"`
+	Currency           string                `json:"currency"`
+	TotalItems         int                   `json:"total_items"`
+	BuildableItems     int                   `json:"buildable_items"`
+	TotalBuildCost     float64               `json:"total_build_cost"`
+	BuildableMarketValue float64             `json:"buildable_market_value"`
+	TotalMarketValue   float64               `json:"total_market_value"`
+	TotalMarketBuy     float64               `json:"total_market_buy"`
+	Savings            float64               `json:"savings"`
+	SavingsPct         float64               `json:"savings_pct"`
+	Lines              []IndustryBasketLine  `json:"lines"`
+	Warnings           []string              `json:"warnings"`
+}
+
+// BasketCost computes a direct/full-chain build cost for each buildable item
+// in a basket, next to market values at the selected location. Used by the
+// Appraisal build-vs-buy toggle.
+func (ind *Industry) BasketCost(ctx context.Context, req IndustryBasketRequest) (*IndustryBasketResult, error) {
+	if len(req.Items) == 0 {
+		return nil, fmt.Errorf("%w: items are required", ErrInvalidInput)
+	}
+	if len(req.Items) > 1000 {
+		return nil, fmt.Errorf("%w: at most 1000 basket lines are supported", ErrInvalidInput)
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "direct"
+	}
+	if mode != "direct" && mode != "full_chain" && mode != "optimal" {
+		return nil, fmt.Errorf("%w: invalid mode", ErrInvalidInput)
+	}
+	profReq := IndustryCostRequest{Profile: req.Profile, Overrides: req.Overrides, RegionID: req.RegionID, LocationID: req.LocationID, PriceBasis: req.PriceBasis}
+	prof, err := ind.profileContext(ctx, profReq)
+	if err != nil {
+		return nil, err
+	}
+	if req.RegionID > 0 {
+		prof.RegionID = req.RegionID
+	}
+	if req.LocationID > 0 {
+		prof.LocationID = req.LocationID
+	}
+	g, err := ind.Graph(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prices, err := ind.LivePrices(ctx, prof.LocationID)
+	if err != nil {
+		return nil, err
+	}
+	globals, err := ind.GlobalPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sci, err := ind.systemSCI(ctx, prof.SystemID)
+	if err != nil {
+		return nil, err
+	}
+	asOf := ind.LatestSnapshotDay(ctx, prof.LocationID)
+	// Aggregate duplicate type ids while preserving first-seen order.
+	order := []int{}
+	qtyByType := map[int]int{}
+	for _, it := range req.Items {
+		if it.TypeID <= 0 || it.Quantity <= 0 {
+			continue
+		}
+		if _, ok := qtyByType[it.TypeID]; !ok {
+			order = append(order, it.TypeID)
+		}
+		qtyByType[it.TypeID] += it.Quantity
+	}
+	out := &IndustryBasketResult{
+		LocationID: prof.LocationID, RegionID: prof.RegionID, Profile: prof, Mode: mode,
+		SDEVersion: g.Version, AsOf: asOf, Currency: "ISK", Lines: []IndustryBasketLine{}, Warnings: []string{},
+	}
+	for _, typeID := range order {
+		qty := qtyByType[typeID]
+		line := IndustryBasketLine{TypeID: typeID, TypeName: g.typeName(typeID), Quantity: qty}
+		if q, ok := prices[typeID]; ok {
+			line.SellP5, line.BuyMax = q.SellP5, q.BuyMax
+		} else if gp, ok := globals[typeID]; ok {
+			if gp.Average > 0 {
+				line.SellP5 = gp.Average
+			}
+			if gp.Adjusted > 0 {
+				line.BuyMax = gp.Adjusted
+			}
+		}
+		line.MarketSell = line.SellP5 * float64(qty)
+		line.MarketBuy = line.BuyMax * float64(qty)
+		out.TotalItems += qty
+		out.TotalMarketValue += line.MarketSell
+		out.TotalMarketBuy += line.MarketBuy
+		// Can this item be built?
+		recipe, ok := g.primaryRecipe(typeID, "")
+		if !ok || recipe.OutputTypeID == 0 {
+			for _, r := range g.ByBlueprint[typeID] {
+				if (r.Activity == "manufacturing" || r.Activity == "reaction") && r.OutputTypeID > 0 {
+					recipe, ok = r, true
+					break
+				}
+			}
+		}
+		if !ok || recipe.OutputTypeID == 0 {
+			line.Error = "no manufacturing recipe"
+			out.Lines = append(out.Lines, line)
+			continue
+		}
+		costReq := IndustryCostRequest{
+			TypeID: typeID, Quantity: qty, Mode: mode, Profile: req.Profile, Overrides: req.Overrides,
+			RegionID: prof.RegionID, LocationID: prof.LocationID, PriceBasis: req.PriceBasis,
+		}
+		res, err := ind.computeCost(costReq, g, prices, globals, sci, asOf)
+		if err != nil || res == nil {
+			line.Error = "could not calculate build cost"
+			if err != nil {
+				line.Error = err.Error()
+			}
+			out.Lines = append(out.Lines, line)
+			continue
+		}
+		line.Buildable = true
+		line.TypeName = res.TypeName
+		line.UnitCost = res.UnitCost
+		line.BuildCost = res.UnitCost * float64(qty)
+		line.MarketSell = res.Market.SellP5 * float64(qty)
+		line.MarketBuy = res.Market.BuyMax * float64(qty)
+		line.SellP5 = res.Market.SellP5
+		line.BuyMax = res.Market.BuyMax
+		line.NetSell = res.Market.NetSell * float64(qty)
+		line.Savings = line.NetSell - line.BuildCost
+		line.MarginPct = res.Market.MarginPct
+		line.Confidence = res.Confidence
+		out.BuildableItems++
+		out.TotalBuildCost += line.BuildCost
+		out.BuildableMarketValue += line.NetSell
+		out.Lines = append(out.Lines, line)
+	}
+	out.Savings = out.BuildableMarketValue - out.TotalBuildCost
+	if out.BuildableMarketValue > 0 {
+		out.SavingsPct = out.Savings / out.BuildableMarketValue * 100
+	}
+	if out.BuildableItems == 0 {
+		out.Warnings = append(out.Warnings, "none of the basket items have a build recipe in the static data export")
+	}
+	if out.SDEVersion == "" {
+		out.Warnings = append(out.Warnings, "static data has not been imported")
+	}
+	return out, nil
 }

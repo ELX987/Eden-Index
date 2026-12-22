@@ -398,14 +398,21 @@ func (s *Server) frontend() http.Handler {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			if strings.HasPrefix(r.URL.Path, "/assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				// index.html and other unhashed files must revalidate so a
+				// rebuilt bundle cannot leave browsers requesting old chunk
+				// names that the server (correctly) answers with 404.
+				w.Header().Set("Cache-Control", "no-cache")
 			}
 			fs.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == "/assets" || strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, index)
 	})
 }

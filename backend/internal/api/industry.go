@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 func (s *Server) industryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/industry/profiles", s.industryProfiles)
 	mux.HandleFunc("GET /api/v1/industry/overview", s.industryOverview)
+	mux.HandleFunc("GET /api/v1/industry/region", s.industryRegion)
 	mux.HandleFunc("GET /api/v1/industry/recipes", s.industryRecipes)
 	mux.HandleFunc("GET /api/v1/industry/items/{type_id}", s.industryItem)
 	mux.HandleFunc("POST /api/v1/industry/cost", s.industryCost)
@@ -24,6 +27,7 @@ func (s *Server) industryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/industry/history", s.industryHistory)
 	mux.HandleFunc("GET /api/v1/industry/forecast", s.industryForecast)
 	mux.HandleFunc("POST /api/v1/industry/plan", s.industryPlan)
+	mux.HandleFunc("POST /api/v1/industry/basket", s.industryBasket)
 	mux.HandleFunc("GET /api/v1/industry/blueprints/{blueprint_type_id}/bpc-value", s.industryBPCValue)
 }
 
@@ -70,12 +74,9 @@ func (s *Server) industryOverview(w http.ResponseWriter, r *http.Request) {
 	byProfit, _ := s.industry.Opportunities(r.Context(), service.OpportunityOptions{
 		RegionID: regionID, ProfileID: profileID, Sort: "profit", Limit: limit,
 	})
-	bestROI, _ := s.industry.Opportunities(r.Context(), service.OpportunityOptions{
-		RegionID: regionID, ProfileID: profileID, Sort: "roi", Limit: 1,
-	})
 	var single []service.IndustryOpportunity
-	if len(bestROI) > 0 {
-		single = bestROI[:1]
+	if len(byROI) > 0 {
+		single = byROI[:1]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sde": map[string]any{
@@ -92,6 +93,26 @@ func (s *Server) industryOverview(w http.ResponseWriter, r *http.Request) {
 		"top_profit": byProfit,
 		"best_roi":   single,
 	})
+}
+
+func (s *Server) industryRegion(w http.ResponseWriter, r *http.Request) {
+	regionID := intParam(r, "region", service.ReferenceRegion)
+	if regionID <= 0 {
+		regionID = service.ReferenceRegion
+	}
+	profileID := r.URL.Query().Get("profile")
+	if profileID == "" {
+		profileID = "npc-max"
+	}
+	key := "industryregion:" + strconv.Itoa(regionID) + ":" + profileID
+	v, err := s.cached(key, 2*time.Minute, func() (any, error) {
+		return s.industry.RegionSummary(r.Context(), regionID, profileID)
+	})
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) industryRecipes(w http.ResponseWriter, r *http.Request) {
@@ -191,8 +212,9 @@ func (s *Server) industryMargin(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 	recompute := r.URL.Query().Get("recompute") == "1" || r.URL.Query().Get("recompute") == "true"
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
 	rows, err := s.industry.Opportunities(r.Context(), service.OpportunityOptions{
-		RegionID: regionID, ProfileID: profileID, Sort: sortBy, Limit: limit, Recompute: recompute,
+		RegionID: regionID, ProfileID: profileID, Sort: sortBy, Category: category, Limit: limit, Recompute: recompute,
 	})
 	if err != nil {
 		writeServiceErr(w, err)
@@ -201,11 +223,38 @@ func (s *Server) industryMargin(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = []service.IndustryOpportunity{}
 	}
+	if wantsCSV(r) {
+		out := make([][]string, 0, len(rows))
+		for _, o := range rows {
+			out = append(out, []string{
+				strconv.Itoa(o.TypeID), o.TypeName, strconv.Itoa(o.BlueprintTypeID), o.Activity,
+				strconv.FormatFloat(o.UnitCost, 'f', 2, 64), strconv.FormatFloat(o.TotalCost, 'f', 2, 64),
+				strconv.FormatFloat(o.SellP5, 'f', 2, 64), strconv.FormatFloat(o.BuyMax, 'f', 2, 64),
+				strconv.FormatFloat(o.NetSell, 'f', 2, 64), strconv.FormatFloat(o.MarginPct, 'f', 2, 64),
+				strconv.FormatFloat(o.ROIPct, 'f', 2, 64), strconv.FormatFloat(o.ProfitPerJob, 'f', 2, 64),
+				strconv.FormatFloat(o.Capital, 'f', 2, 64), strconv.FormatFloat(o.ISKPerHour, 'f', 2, 64),
+				strconv.FormatFloat(o.Confidence, 'f', 1, 64), strconv.Itoa(o.PricedInputs), strconv.Itoa(o.TotalInputs), o.ComputedAt,
+			})
+		}
+		name := fmt.Sprintf("industry-margin-%d-%s-%s", regionID, profileID, sortBy)
+		if err := writeCSVWithMeta(w, name, []string{"type_id", "type_name", "blueprint_type_id", "activity", "unit_cost", "total_cost",
+			"sell_p5", "buy_max", "net_sell", "margin_pct", "roi_pct", "profit_per_job", "capital", "isk_per_hour", "confidence",
+			"priced_inputs", "total_inputs", "computed_at"}, out, &exportMeta{Total: len(rows)}); err != nil {
+			log.Printf("export industry margin: %v", err)
+		}
+		return
+	}
+	categories, _ := s.db.ListIndustryOpportunityCategories(r.Context(), regionID, profileID)
+	if categories == nil {
+		categories = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"region_id":  regionID,
-		"profile_id": profileID,
-		"sort":       sortBy,
-		"count":      len(rows),
+		"region_id":     regionID,
+		"profile_id":    profileID,
+		"sort":          sortBy,
+		"category":      category,
+		"categories":    categories,
+		"count":         len(rows),
 		"opportunities": rows,
 	})
 }
@@ -344,6 +393,24 @@ func (s *Server) industryPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.industry.Plan(r.Context(), req)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) industryBasket(w http.ResponseWriter, r *http.Request) {
+	var req service.IndustryBasketRequest
+	if err := decodeBody(r, &req, 64<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if len(req.Items) == 0 {
+		writeErr(w, http.StatusBadRequest, "items are required")
+		return
+	}
+	res, err := s.industry.BasketCost(r.Context(), req)
 	if err != nil {
 		writeServiceErr(w, err)
 		return

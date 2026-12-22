@@ -254,6 +254,7 @@ type sdeTypeRow struct {
 	Key            int             `json:"_key"`
 	Name           json.RawMessage `json:"name"`
 	GroupID        int             `json:"groupID"`
+	MarketGroupID  int             `json:"marketGroupID"`
 	Volume         float64         `json:"volume"`
 	PackagedVolume float64         `json:"packagedVolume"`
 	PortionSize    int             `json:"portionSize"`
@@ -261,6 +262,7 @@ type sdeTypeRow struct {
 	BasePrice      float64         `json:"basePrice"`
 	TechLevel      int             `json:"techLevel"`
 	MetaGroupID    int             `json:"metaGroupID"`
+	MetaLevel      int             `json:"metaLevel"`
 }
 
 type sdeGroupRow struct {
@@ -272,6 +274,17 @@ type sdeGroupRow struct {
 type sdeCategoryRow struct {
 	Key  int             `json:"_key"`
 	Name json.RawMessage `json:"name"`
+}
+
+type sdeMarketGroupRow struct {
+	Key           int             `json:"_key"`
+	Name          json.RawMessage `json:"name"`
+	ParentGroupID int             `json:"parentGroupID"`
+}
+
+type sdeGroup struct {
+	name       string
+	categoryID int
 }
 
 func localName(raw json.RawMessage) string {
@@ -332,7 +345,7 @@ func ParseSDEStreams(blueprints, types io.Reader, version string) (*ParsedSDE, e
 			return io.NopCloser(blueprints), nil
 		case "types.jsonl":
 			return io.NopCloser(types), nil
-		case "groups.jsonl", "categories.jsonl":
+		case "groups.jsonl", "categories.jsonl", "marketGroups.jsonl":
 			return io.NopCloser(strings.NewReader("")), nil
 		default:
 			return nil, fmt.Errorf("unexpected file %s", name)
@@ -428,14 +441,36 @@ func parseSDEReaders(open func(string) (io.ReadCloser, error), version, source s
 		return nil, errors.New("SDE blueprints table was empty")
 	}
 
-	// 2. Groups/categories (optional; tolerated if absent in streams).
-	groupCat := map[int]int{}
+	// 2. Groups/categories/market groups (optional; tolerated if absent).
+	groupMap := map[int]sdeGroup{}
 	if rc, err := open("groups.jsonl"); err == nil {
 		sc := newJSONLScanner(rc)
 		for sc.Scan() {
 			var g sdeGroupRow
 			if json.Unmarshal(sc.Bytes(), &g) == nil && g.Key != 0 {
-				groupCat[g.Key] = g.CategoryID
+				groupMap[g.Key] = sdeGroup{name: localName(g.Name), categoryID: g.CategoryID}
+			}
+		}
+		_ = rc.Close()
+	}
+	categoryNames := map[int]string{}
+	if rc, err := open("categories.jsonl"); err == nil {
+		sc := newJSONLScanner(rc)
+		for sc.Scan() {
+			var c sdeCategoryRow
+			if json.Unmarshal(sc.Bytes(), &c) == nil && c.Key != 0 {
+				categoryNames[c.Key] = localName(c.Name)
+			}
+		}
+		_ = rc.Close()
+	}
+	marketGroups := map[int]sdeMarketGroupRow{}
+	if rc, err := open("marketGroups.jsonl"); err == nil {
+		sc := newJSONLScanner(rc)
+		for sc.Scan() {
+			var mg sdeMarketGroupRow
+			if json.Unmarshal(sc.Bytes(), &mg) == nil && mg.Key != 0 {
+				marketGroups[mg.Key] = mg
 			}
 		}
 		_ = rc.Close()
@@ -468,10 +503,14 @@ func parseSDEReaders(open func(string) (io.ReadCloser, error), version, source s
 			continue
 		}
 		found++
+		grp := groupMap[tr.GroupID]
 		parsed.Types = append(parsed.Types, service.SDEType{
-			TypeID: tr.Key, Name: localName(tr.Name), GroupID: tr.GroupID, CategoryID: groupCat[tr.GroupID],
+			TypeID: tr.Key, Name: localName(tr.Name), GroupID: tr.GroupID, GroupName: grp.name,
+			CategoryID: grp.categoryID, CategoryName: categoryNames[grp.categoryID],
 			Volume: tr.Volume, PackagedVolume: tr.PackagedVolume, PortionSize: max(tr.PortionSize, 1),
 			Published: tr.Published, BasePrice: tr.BasePrice, TechLevel: tr.TechLevel, MetaGroupID: tr.MetaGroupID,
+			MetaLevel: tr.MetaLevel, MarketGroupID: tr.MarketGroupID,
+			SpecialEdition: isSpecialMarketGroup(tr.MarketGroupID, marketGroups),
 		})
 	}
 	if err := sc.Err(); err != nil {
@@ -540,6 +579,29 @@ func dedupeRecipe(rec *service.RecipeRecord) {
 		}
 		rec.Inputs = inputs
 	}
+}
+
+// isSpecialMarketGroup walks the market group ancestry looking for special
+// edition, limited rarity or event categories used to hide non-regular items.
+func isSpecialMarketGroup(id int, groups map[int]sdeMarketGroupRow) bool {
+	seen := map[int]bool{}
+	for steps := 0; id != 0 && steps < 24 && !seen[id]; steps++ {
+		seen[id] = true
+		g, ok := groups[id]
+		if !ok {
+			return false
+		}
+		n := strings.ToLower(localName(g.Name))
+		if strings.Contains(n, "special edition") || strings.HasPrefix(n, "special ") ||
+			strings.Contains(n, "limited rarities") || strings.Contains(n, "event assets") {
+			return true
+		}
+		if g.ParentGroupID == id {
+			return false
+		}
+		id = g.ParentGroupID
+	}
+	return false
 }
 
 func newJSONLScanner(r io.Reader) *bufio.Scanner {

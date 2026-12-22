@@ -503,3 +503,6 @@ button.group-chevron { background: transparent; border: 0; padding: 0; font-fami
 .ind-tree .tree-arrow { display: inline-block; width: 14px; color: var(--text-muted); font-size: 10px; }
 .ind-details summary { cursor: pointer; font-weight: 500; }
 code { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); background: rgba(127, 127, 127, 0.14); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+.ind-caution { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.ind-caution button { margin-left: auto; flex: 0 0 auto; }

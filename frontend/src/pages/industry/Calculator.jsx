@@ -6,6 +6,7 @@ import { useApi, useRegions } from '../../hooks.js'
 import { isk, pct } from '../../format.js'
 import { Card, ChartTooltip, ErrorBox, Loading, RegionSelect, SortTable, TypeLink } from '../../components/ui.jsx'
 import TypeSearch from '../../components/TypeSearch.jsx'
+import { copyText } from '../../clipboard.js'
 import { BottleneckTable, BreakdownTable, CostKpis, CostTree, ModeSelect, ProfileSelect, WarningList } from './shared.jsx'
 
 const N = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
@@ -32,7 +33,18 @@ export default function IndustryCalculator() {
   const [profileId, setProfileId] = useState('npc-max')
   const [mode, setMode] = useState('direct')
   const [quantity, setQuantity] = useState(1)
-  const [editState, setEditState] = useState(null)
+  const [editState, setEditState] = useState(() => {
+    try {
+      const raw = new URLSearchParams(window.location.search).get('p')
+      if (!raw) return null
+      const parsed = JSON.parse(atob(raw))
+      return parsed && typeof parsed === 'object' ? parsed : null
+    } catch { return null }
+  })
+  const [savedProfiles, setSavedProfiles] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('eden.industry.profiles.v1') || '[]') } catch { return [] }
+  })
+  const [saveName, setSaveName] = useState('')
 
   const typeId = params.typeId ? Number(params.typeId) : selectedTypeId
   const profileList = profiles.data?.profiles ?? []
@@ -40,6 +52,21 @@ export default function IndustryCalculator() {
   const edit = editState ?? (activeProfile ? defaultEdit(activeProfile) : null)
 
   const set = (k, v) => setEditState((e) => ({ ...(e ?? (activeProfile ? defaultEdit(activeProfile) : {})), [k]: v }))
+  const persistProfiles = (list) => {
+    setSavedProfiles(list)
+    try { localStorage.setItem('eden.industry.profiles.v1', JSON.stringify(list)) } catch { /* storage full/blocked */ }
+  }
+  const saveProfile = () => {
+    if (!edit) return
+    const name = saveName.trim() || `Profile ${savedProfiles.length + 1}`
+    const item = { id: `custom-${Date.now()}`, name, edit, createdAt: new Date().toISOString() }
+    persistProfiles([item, ...savedProfiles.filter((p) => p.name !== name)].slice(0, 30))
+    setSaveName('')
+  }
+  const loadSavedProfile = (id) => {
+    const found = savedProfiles.find((p) => p.id === id)
+    if (found) setEditState({ ...defaultEdit(activeProfile || { me: 0, te: 0, industry_level: 0, advanced_industry_level: 0, reactions_level: 0, structure: 'npc', rig_mat_bonus: 0, rig_time_bonus: 0, implant_time_bonus: 0, facility_tax_pct: 0.25, scc_surcharge_pct: 4, alpha_tax_pct: 0, exordium_surcharge_pct: 0, sales_tax_pct: 3.37, broker_fee_pct: 1.5, price_basis: 'sell_p5', include_invention: true, invention_skill_factor: 1, copy_cost: 0 }), ...found.edit })
+  }
   const body = useMemo(() => {
     if (!typeId || !edit) return null
     return {
@@ -160,6 +187,27 @@ export default function IndustryCalculator() {
                 Formula: material qty = max(runs, ceil(round(runs × base × (1 − ME) × M_structure × (1 + rig modifier), 2))).
                 Job fee = EIV × (SCI × (1 − structure cost bonus) + facility tax + SCC + alpha tax + exordium); EIV uses CCP adjusted prices and base (ME 0) quantities.
               </p>
+              <div className="controls" style={{ marginTop: 12, alignItems: 'flex-end' }}>
+                <label className="field">Save this profile as
+                  <input type="text" value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="e.g. Raitaru T2 rigs, ME10" maxLength={60} />
+                </label>
+                <button type="button" className="ghost" onClick={saveProfile}>Save profile</button>
+                <label className="field">Load saved profile
+                  <select value="" onChange={(e) => { if (e.target.value) loadSavedProfile(e.target.value) }}>
+                    <option value="">{savedProfiles.length ? `${savedProfiles.length} saved locally…` : 'none saved yet'}</option>
+                    {savedProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+                {savedProfiles.length > 0 && <button type="button" className="ghost" onClick={() => persistProfiles(savedProfiles.slice(1))}>Delete latest</button>}
+                <button type="button" className="ghost" onClick={() => copyText(JSON.stringify({ name: saveName.trim() || 'Custom profile', overrides: edit }, null, 2), 'Copied profile JSON')}>Copy profile JSON</button>
+                <button type="button" className="ghost" onClick={() => {
+                  try {
+                    const encoded = btoa(JSON.stringify(edit))
+                    const url = `${window.location.origin}/industry/calculator${typeId ? `/${typeId}` : ''}?p=${encodeURIComponent(encoded)}`
+                    copyText(url, 'Copied shareable profile link')
+                  } catch { copyText(JSON.stringify(edit), 'Copied profile JSON') }
+                }}>Copy share link</button>
+              </div>
             </Card>
           )}
 

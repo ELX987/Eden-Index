@@ -371,14 +371,19 @@ CREATE TABLE IF NOT EXISTS sde_types (
     type_id          INTEGER PRIMARY KEY,
     name             TEXT NOT NULL,
     group_id         INTEGER NOT NULL DEFAULT 0,
+    group_name       TEXT NOT NULL DEFAULT '',
     category_id      INTEGER NOT NULL DEFAULT 0,
+    category_name    TEXT NOT NULL DEFAULT '',
     volume           DOUBLE PRECISION NOT NULL DEFAULT 0,
     packaged_volume  DOUBLE PRECISION NOT NULL DEFAULT 0,
     portion_size     INTEGER NOT NULL DEFAULT 1,
     published        INTEGER NOT NULL DEFAULT 0,
     base_price       DOUBLE PRECISION NOT NULL DEFAULT 0,
     tech_level       INTEGER NOT NULL DEFAULT 0,
-    meta_group_id    INTEGER NOT NULL DEFAULT 0
+    meta_group_id    INTEGER NOT NULL DEFAULT 0,
+    meta_level       INTEGER NOT NULL DEFAULT 0,
+    market_group_id  INTEGER NOT NULL DEFAULT 0,
+    special_edition  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sde_types_name ON sde_types (name);
 

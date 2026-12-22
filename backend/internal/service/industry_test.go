@@ -50,13 +50,13 @@ func TestJobTimeSeconds(t *testing.T) {
 
 func fixtureGraph() *IndustryGraph {
 	types := map[int]SDEType{
-		34:   {TypeID: 34, Name: "Tritanium", Published: true},
-		100:  {TypeID: 100, Name: "Widget", Published: true},
-		200:  {TypeID: 200, Name: "Gadget", Published: true},
-		300:  {TypeID: 300, Name: "Ship", Published: true},
-		9000: {TypeID: 9000, Name: "Widget Blueprint", Published: true},
-		9001: {TypeID: 9001, Name: "Gadget Blueprint", Published: true},
-		9002: {TypeID: 9002, Name: "Ship Blueprint", Published: true},
+		34:   {TypeID: 34, Name: "Tritanium", CategoryID: 4, CategoryName: "Material", GroupName: "Mineral", Published: true},
+		100:  {TypeID: 100, Name: "Widget", CategoryID: 17, CategoryName: "Commodity", GroupName: "Construction Components", MetaGroupID: 1, Published: true},
+		200:  {TypeID: 200, Name: "Gadget", CategoryID: 7, CategoryName: "Module", GroupName: "Shield Booster", MetaGroupID: 2, TechLevel: 2, Published: true},
+		300:  {TypeID: 300, Name: "Ship", CategoryID: 6, CategoryName: "Ship", GroupName: "Frigate", MetaGroupID: 1, TechLevel: 1, Published: true},
+		9000: {TypeID: 9000, Name: "Widget Blueprint", CategoryID: 9, GroupName: "Blueprint", Published: true},
+		9001: {TypeID: 9001, Name: "Gadget Blueprint", CategoryID: 9, GroupName: "Blueprint", Published: true},
+		9002: {TypeID: 9002, Name: "Ship Blueprint", CategoryID: 9, GroupName: "Blueprint", Published: true},
 	}
 	recipes := []RecipeRecord{
 		{RecipeID: 1, BlueprintTypeID: 9000, Activity: "manufacturing", OutputTypeID: 100, OutputQuantity: 1, Probability: 1,
@@ -325,5 +325,31 @@ func TestHistoryForecastPlanAndBPC(t *testing.T) {
 	}
 	if bpc.ResearchPremium < 0 {
 		t.Fatalf("negative research premium: %v", bpc.ResearchPremium)
+	}
+	if _, err := db.exec(ctx, `INSERT INTO solar_systems (system_id, name, region_id, security, security_band) VALUES (30000142, 'Jita', 10000002, 0.95, 'high')`); err != nil {
+		t.Fatal(err)
+	}
+	region, err := ind.RegionSummary(ctx, ReferenceRegion, "npc-max")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !region.SDEImported || len(region.Activities) == 0 || len(region.Systems) == 0 {
+		t.Fatalf("region summary = %+v", region)
+	}
+	if region.Systems[0].SystemName != "Jita" || region.Systems[0].Manufacturing == nil {
+		t.Fatalf("region system = %+v", region.Systems[0])
+	}
+	basket, err := ind.BasketCost(ctx, IndustryBasketRequest{
+		Items: []IndustryBasketItemRequest{{TypeID: 200, Quantity: 2}, {TypeID: 34, Quantity: 10}},
+		Profile: "npc-max", RegionID: ReferenceRegion, LocationID: ReferenceRegion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if basket.BuildableItems != 1 || len(basket.Lines) != 2 || !nearF(basket.TotalBuildCost, 871.5) {
+		t.Fatalf("basket = %+v", basket)
+	}
+	if basket.Lines[1].Buildable || basket.Lines[1].Error == "" {
+		t.Fatalf("raw material should not be buildable: %+v", basket.Lines[1])
 	}
 }

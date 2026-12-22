@@ -281,6 +281,17 @@ func (d *Database) migrate(ctx context.Context) error {
 		}
 	}
 	for _, col := range []struct{ name, def string }{
+		{"group_name", "TEXT NOT NULL DEFAULT ''"},
+		{"category_name", "TEXT NOT NULL DEFAULT ''"},
+		{"meta_level", "INTEGER NOT NULL DEFAULT 0"},
+		{"market_group_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"special_edition", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := d.ensureColumn(ctx, "sde_types", col.name, col.def); err != nil {
+			return err
+		}
+	}
+	for _, col := range []struct{ name, def string }{
 		{"best_buy_region_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"best_buy_region_name", "TEXT NOT NULL DEFAULT ''"},
 		{"best_buy_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},

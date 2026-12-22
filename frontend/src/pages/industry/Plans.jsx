@@ -18,9 +18,15 @@ export default function IndustryPlans() {
   const [regionId, setRegionId] = useState(FORGE)
   const [deadlineDays, setDeadlineDays] = useState(7)
   const [budget, setBudget] = useState(0)
+  const [meOverride, setMeOverride] = useState('')
+  const [teOverride, setTeOverride] = useState('')
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [savedPlans, setSavedPlans] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('eden.industry.plans.v1') || '[]') } catch { return [] }
+  })
+  const [planName, setPlanName] = useState('')
 
   const prefill = Number(search.get('type'))
   useEffect(() => {
@@ -33,13 +39,63 @@ export default function IndustryPlans() {
     if (!type) return
     setLoading(true); setError(null)
     try {
-      const data = await api.industry.plan({
+      const overrides = {}
+      if (meOverride !== '') overrides.me = Math.max(0, Math.min(10, Number(meOverride) || 0))
+      if (teOverride !== '') overrides.te = Math.max(0, Math.min(20, Number(teOverride) || 0))
+      const body = {
         type_id: type.type_id, quantity: Math.max(1, Number(quantity) || 1), mode, profile: profileId,
         region_id: regionId, location_id: regionId,
         deadline_days: Math.max(0, Number(deadlineDays) || 0), budget_isk: Math.max(0, Number(budget) || 0),
-      })
-      setResult(data)
+      }
+      if (Object.keys(overrides).length) body.overrides = overrides
+      const data = await api.industry.plan(body)
+      setResult({ ...data, _request: body })
     } catch (err) { setError(err); setResult(null) } finally { setLoading(false) }
+  }
+
+  const download = (name, text, mime) => {
+    const blob = new Blob([text], { type: mime })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url; a.download = name; a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const exportJSON = () => {
+    if (!result) return
+    const clean = { ...result }
+    delete clean._request; delete clean.summary
+    download(`industry-plan-${result.type_id}.json`, JSON.stringify(clean, null, 2), 'application/json')
+  }
+  const exportCSV = () => {
+    if (!result) return
+    const esc = (v) => {
+      const s = v === null || v === undefined ? '' : String(v)
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    }
+    const rows = [
+      ['type_id', 'type_name', 'quantity', 'unit_price', 'total_cost', 'priced', 'thin', 'price_source'],
+      ...(result.shopping_list ?? []).map((r) => [r.type_id, r.type_name, r.quantity, r.unit_price, r.total_cost, r.priced, !!r.thin, r.fallback]),
+    ]
+    download(`industry-plan-${result.type_id}-shopping.csv`, rows.map((r) => r.map(esc).join(',')).join('\n'), 'text/csv')
+  }
+  const persistPlans = (list) => {
+    setSavedPlans(list)
+    try { localStorage.setItem('eden.industry.plans.v1', JSON.stringify(list)) } catch { /* ignore */ }
+  }
+  const savePlan = () => {
+    if (!result) return
+    const name = planName.trim() || `${result.type_name} × ${result.quantity}`
+    const item = { id: `plan-${Date.now()}`, name, createdAt: new Date().toISOString(), request: result._request, result: { ...result, _request: undefined, summary: undefined } }
+    persistPlans([item, ...savedPlans.filter((p) => p.name !== name)].slice(0, 20))
+    setPlanName('')
+  }
+  const loadPlan = (id) => {
+    const found = savedPlans.find((p) => p.id === id)
+    if (!found) return
+    setResult({ ...found.result, _request: found.request })
+    setType({ type_id: found.result.type_id, name: found.result.type_name })
+    setQuantity(found.result.output_quantity)
+    setError(null)
   }
 
   return (
@@ -48,8 +104,8 @@ export default function IndustryPlans() {
         <div>
           <h1>Production plans</h1>
           <p>
-            Turn a production target into a shopping list, job count, build time, budget check and expected margin. Plans are calculated on demand
-            from live snapshots and the current static data export.
+            Turn a production target into a shopping list, job count, build time, budget check and expected margin. Plan responses are computed
+            on demand and nothing is stored on the server; saved plans, inputs and exports stay in this browser (localStorage and local file downloads).
           </p>
         </div>
       </div>
@@ -64,10 +120,12 @@ export default function IndustryPlans() {
           <RegionSelect label="Market region" regions={regions} value={regionId} onChange={(v) => setRegionId(v ?? FORGE)} onlyActive={false} />
           <label className="field">Deadline (days)<input type="number" min="0" step="1" value={deadlineDays} onChange={(e) => setDeadlineDays(Math.max(0, Number(e.target.value) || 0))} /></label>
           <label className="field">Budget (ISK, 0 = none)<input type="number" min="0" step="1000000" value={budget} onChange={(e) => setBudget(Math.max(0, Number(e.target.value) || 0))} /></label>
+          <label className="field">ME % override<input type="number" min="0" max="10" value={meOverride} onChange={(e) => setMeOverride(e.target.value)} placeholder="profile" /></label>
+          <label className="field">TE % override<input type="number" min="0" max="20" value={teOverride} onChange={(e) => setTeOverride(e.target.value)} placeholder="profile" /></label>
           <button className="primary" type="submit" disabled={!type || loading}>{loading ? 'Planning…' : 'Build plan'}</button>
         </form>
         <p className="small muted" style={{ margin: '10px 0 0' }}>
-          Job count uses the blueprint&apos;s max production limit. Cost and margin use the selected profile; switch the calculator for ME/TE, rigs and custom fees.
+          Job count uses the blueprint&apos;s max production limit. Cost and margin use the selected profile and optional ME/TE overrides; the plan API is stateless and saved plans remain browser-side only.
         </p>
       </Card>
 
@@ -89,7 +147,13 @@ export default function IndustryPlans() {
           <Card
             title="Shopping list"
             subtitle="Adjusted materials for the whole job, aggregated across all runs; priced with the plan profile's valuation basis."
-            actions={<Link className="btn-link" to={`/industry/calculator/${result.type_id}`}>Open full calculator →</Link>}
+            actions={
+              <>
+                <button type="button" className="ghost" onClick={exportCSV}>Export shopping CSV</button>
+                <button type="button" className="ghost" onClick={exportJSON}>Export JSON</button>
+                <Link className="btn-link" to={`/industry/calculator/${result.type_id}`}>Open full calculator →</Link>
+              </>
+            }
           >
             <SortTable
               rows={result.shopping_list ?? []}
@@ -128,7 +192,36 @@ export default function IndustryPlans() {
               </div>
             </Card>
           )}
+
+          <Card title="Save this plan" subtitle="Saved plans stay in this browser only.">
+            <div className="controls">
+              <label className="field">Plan name<input type="text" value={planName} onChange={(e) => setPlanName(e.target.value)} placeholder={`${result.type_name} × ${result.quantity}`} maxLength={80} /></label>
+              <button type="button" className="ghost" onClick={savePlan}>Save plan</button>
+            </div>
+          </Card>
         </>
+      )}
+
+      {savedPlans.length > 0 && (
+        <Card title="Saved plans" subtitle="Stored locally in this browser.">
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Type</th><th className="num">Qty</th><th className="num">Cost</th><th>Saved</th><th></th></tr></thead>
+              <tbody>
+                {savedPlans.map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.name}</td>
+                    <td className="name"><TypeLink id={p.result.type_id} name={p.result.type_name} size={18} /></td>
+                    <td className="num">{p.result.output_quantity?.toLocaleString()}</td>
+                    <td className="num">{isk(p.result.total_cost)}</td>
+                    <td className="small muted">{new Date(p.createdAt).toLocaleDateString()}</td>
+                    <td className="row"><button type="button" className="ghost small" onClick={() => loadPlan(p.id)}>Load</button><button type="button" className="ghost small" onClick={() => persistPlans(savedPlans.filter((x) => x.id !== p.id))}>Delete</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       )}
     </>
   )

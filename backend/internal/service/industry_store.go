@@ -27,12 +27,16 @@ func (d *Database) ReplaceSDE(ctx context.Context, imp SDEImport, types []SDETyp
 	}
 	for _, t := range types {
 		_, err := tx.ExecContext(ctx, d.rebind(`INSERT INTO sde_types
-			(type_id, name, group_id, category_id, volume, packaged_volume, portion_size, published, base_price, tech_level, meta_group_id)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT (type_id) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, category_id=excluded.category_id,
-			volume=excluded.volume, packaged_volume=excluded.packaged_volume, portion_size=excluded.portion_size,
-			published=excluded.published, base_price=excluded.base_price, tech_level=excluded.tech_level, meta_group_id=excluded.meta_group_id`),
-			t.TypeID, t.Name, t.GroupID, t.CategoryID, t.Volume, t.PackagedVolume, t.PortionSize, boolInt(t.Published), t.BasePrice, t.TechLevel, t.MetaGroupID)
+			(type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume, portion_size, published,
+			 base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT (type_id) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, group_name=excluded.group_name,
+			category_id=excluded.category_id, category_name=excluded.category_name, volume=excluded.volume,
+			packaged_volume=excluded.packaged_volume, portion_size=excluded.portion_size, published=excluded.published,
+			base_price=excluded.base_price, tech_level=excluded.tech_level, meta_group_id=excluded.meta_group_id,
+			meta_level=excluded.meta_level, market_group_id=excluded.market_group_id, special_edition=excluded.special_edition`),
+			t.TypeID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.CategoryName, t.Volume, t.PackagedVolume, t.PortionSize,
+			boolInt(t.Published), t.BasePrice, t.TechLevel, t.MetaGroupID, t.MetaLevel, t.MarketGroupID, boolInt(t.SpecialEdition))
 		if err != nil {
 			return err
 		}
@@ -116,18 +120,21 @@ func (d *Database) LoadIndustryGraph(ctx context.Context) (*IndustryGraph, error
 		version = imp.Build
 	}
 	types := map[int]SDEType{}
-	rows, err := d.query(ctx, `SELECT type_id, name, group_id, category_id, volume, packaged_volume, portion_size, published, base_price, tech_level, meta_group_id FROM sde_types`)
+	rows, err := d.query(ctx, `SELECT type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume,
+		portion_size, published, base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition FROM sde_types`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var t SDEType
-		var pub int
-		if err := rows.Scan(&t.TypeID, &t.Name, &t.GroupID, &t.CategoryID, &t.Volume, &t.PackagedVolume, &t.PortionSize, &pub, &t.BasePrice, &t.TechLevel, &t.MetaGroupID); err != nil {
+		var pub, special int
+		if err := rows.Scan(&t.TypeID, &t.Name, &t.GroupID, &t.GroupName, &t.CategoryID, &t.CategoryName, &t.Volume, &t.PackagedVolume,
+			&t.PortionSize, &pub, &t.BasePrice, &t.TechLevel, &t.MetaGroupID, &t.MetaLevel, &t.MarketGroupID, &special); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		t.Published = pub != 0
+		t.SpecialEdition = special != 0
 		types[t.TypeID] = t
 	}
 	if err := rows.Close(); err != nil {
@@ -299,6 +306,10 @@ type IndustryOpportunity struct {
 	BlueprintTypeID int   `json:"blueprint_type_id"`
 	Activity      string  `json:"activity"`
 	TypeName      string  `json:"type_name"`
+	CategoryID    int     `json:"category_id,omitempty"`
+	CategoryName  string  `json:"category_name,omitempty"`
+	GroupName     string  `json:"group_name,omitempty"`
+	TechLevel     int     `json:"tech_level,omitempty"`
 	UnitCost      float64 `json:"unit_cost"`
 	TotalCost     float64 `json:"total_cost"`
 	SellP5        float64 `json:"sell_p5"`
@@ -316,7 +327,7 @@ type IndustryOpportunity struct {
 }
 
 // ListIndustryOpportunities returns the stored ranking ordered by sort field.
-func (d *Database) ListIndustryOpportunities(ctx context.Context, regionID int, profileID, sortBy string, limit int) ([]IndustryOpportunity, error) {
+func (d *Database) ListIndustryOpportunities(ctx context.Context, regionID int, profileID, sortBy, category string, limit int) ([]IndustryOpportunity, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -335,10 +346,12 @@ func (d *Database) ListIndustryOpportunities(ctx context.Context, regionID int, 
 	case "margin":
 		col = "margin_pct"
 	}
-	q := `SELECT type_id, blueprint_type_id, activity, type_name, unit_cost, total_cost, sell_p5, buy_max, net_sell,
-		margin_pct, roi_pct, profit_per_job, capital, isk_per_hour, confidence, priced_inputs, total_inputs, computed_at
-		FROM industry_opportunities WHERE region_id=? AND profile_id=? ORDER BY ` + col + ` DESC LIMIT ?`
-	rows, err := d.query(ctx, q, regionID, profileID, limit)
+	q := `SELECT o.type_id, o.blueprint_type_id, o.activity, o.type_name, o.unit_cost, o.total_cost, o.sell_p5, o.buy_max, o.net_sell,
+		o.margin_pct, o.roi_pct, o.profit_per_job, o.capital, o.isk_per_hour, o.confidence, o.priced_inputs, o.total_inputs, o.computed_at,
+		COALESCE(t.category_id,0), COALESCE(t.category_name,''), COALESCE(t.group_name,''), COALESCE(t.tech_level,0)
+		FROM industry_opportunities o LEFT JOIN sde_types t ON t.type_id=o.type_id
+		WHERE o.region_id=? AND o.profile_id=? AND (? = '' OR t.category_name = ?) ORDER BY o.` + col + ` DESC LIMIT ?`
+	rows, err := d.query(ctx, q, regionID, profileID, category, category, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -348,10 +361,31 @@ func (d *Database) ListIndustryOpportunities(ctx context.Context, regionID int, 
 		var r IndustryOpportunity
 		if err := rows.Scan(&r.TypeID, &r.BlueprintTypeID, &r.Activity, &r.TypeName, &r.UnitCost, &r.TotalCost,
 			&r.SellP5, &r.BuyMax, &r.NetSell, &r.MarginPct, &r.ROIPct, &r.ProfitPerJob, &r.Capital, &r.ISKPerHour,
-			&r.Confidence, &r.PricedInputs, &r.TotalInputs, &r.ComputedAt); err != nil {
+			&r.Confidence, &r.PricedInputs, &r.TotalInputs, &r.ComputedAt, &r.CategoryID, &r.CategoryName, &r.GroupName, &r.TechLevel); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListIndustryOpportunityCategories returns the regular categories present in
+// a stored ranking for region/profile.
+func (d *Database) ListIndustryOpportunityCategories(ctx context.Context, regionID int, profileID string) ([]string, error) {
+	rows, err := d.query(ctx, `SELECT DISTINCT t.category_name FROM industry_opportunities o
+		JOIN sde_types t ON t.type_id=o.type_id
+		WHERE o.region_id=? AND o.profile_id=? AND t.category_name<>'' ORDER BY t.category_name`, regionID, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
