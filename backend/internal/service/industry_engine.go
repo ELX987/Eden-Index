@@ -9,22 +9,22 @@ import (
 
 // PriceQuote is one item's usable price at a valuation context.
 type PriceQuote struct {
-	TypeID       int     `json:"type_id"`
-	Price        float64 `json:"price"`
-	Available    bool    `json:"available"`
-	Fallback     string  `json:"fallback,omitempty"`
-	Thin         bool    `json:"thin"`
-	SellMin      float64 `json:"sell_min"`
-	SellP5       float64 `json:"sell_p5"`
-	SellVolume   int64   `json:"sell_volume"`
-	BuyMax       float64 `json:"buy_max"`
-	BuyP5        float64 `json:"buy_p5"`
-	BuyVolume    int64   `json:"buy_volume"`
-	SellOrders   int     `json:"sell_orders"`
-	BuyOrders    int     `json:"buy_orders"`
+	TypeID        int     `json:"type_id"`
+	Price         float64 `json:"price"`
+	Available     bool    `json:"available"`
+	Fallback      string  `json:"fallback,omitempty"`
+	Thin          bool    `json:"thin"`
+	SellMin       float64 `json:"sell_min"`
+	SellP5        float64 `json:"sell_p5"`
+	SellVolume    int64   `json:"sell_volume"`
+	BuyMax        float64 `json:"buy_max"`
+	BuyP5         float64 `json:"buy_p5"`
+	BuyVolume     int64   `json:"buy_volume"`
+	SellOrders    int     `json:"sell_orders"`
+	BuyOrders     int     `json:"buy_orders"`
 	AdjustedPrice float64 `json:"adjusted_price"`
-	AveragePrice float64 `json:"average_price"`
-	Day          string  `json:"day,omitempty"`
+	AveragePrice  float64 `json:"average_price"`
+	Day           string  `json:"day,omitempty"`
 }
 
 // GlobalPrice holds CCP's global adjusted/average prices.
@@ -33,17 +33,27 @@ type GlobalPrice struct {
 	Average  float64
 }
 
+// ForecastPrice carries a stored per-type price forecast used to value inputs
+// in forecast cost-band calculations.
+type ForecastPrice struct {
+	PredictedSellP5 float64 `json:"predicted_sell_p5"`
+	Low80           float64 `json:"low_80"`
+	High80          float64 `json:"high_80"`
+	Low95           float64 `json:"low_95"`
+	High95          float64 `json:"high_95"`
+}
+
 // MarketSummary is the output market comparison for a cost result.
 type MarketSummary struct {
-	SellP5      float64  `json:"sell_p5"`
-	BuyMax      float64  `json:"buy_max"`
-	NetSell     float64  `json:"net_sell"`
-	ProfitUnit  float64  `json:"profit_unit"`
-	ProfitJob   float64  `json:"profit_per_job"`
-	MarginPct   float64  `json:"margin_pct"`
-	ROIPct      float64  `json:"roi_pct"`
-	ISKPerHour  float64  `json:"isk_per_hour"`
-	Available   bool     `json:"available"`
+	SellP5     float64 `json:"sell_p5"`
+	BuyMax     float64 `json:"buy_max"`
+	NetSell    float64 `json:"net_sell"`
+	ProfitUnit float64 `json:"profit_unit"`
+	ProfitJob  float64 `json:"profit_per_job"`
+	MarginPct  float64 `json:"margin_pct"`
+	ROIPct     float64 `json:"roi_pct"`
+	ISKPerHour float64 `json:"isk_per_hour"`
+	Available  bool    `json:"available"`
 }
 
 // CostBreakdown decomposes the unit cost.
@@ -87,36 +97,46 @@ type Bottleneck struct {
 
 // CostNode is one node of the annotated production tree.
 type CostNode struct {
-	TypeID         int         `json:"type_id"`
-	TypeName       string      `json:"type_name"`
-	Activity       string      `json:"activity,omitempty"`
-	Decision       string      `json:"decision"` // build|buy
-	Quantity       float64     `json:"quantity"`
-	UnitCost       float64     `json:"unit_cost"`
-	TotalCost      float64     `json:"total_cost"`
-	Materials      float64     `json:"materials_cost"`
-	JobFee         float64     `json:"job_fee"`
-	Invention      float64     `json:"invention_cost"`
-	SharePct       float64     `json:"share_pct"`
-	Priced         bool        `json:"priced"`
-	Thin           bool        `json:"thin"`
-	Source         string      `json:"price_source,omitempty"`
-	RecipeID       int         `json:"recipe_id,omitempty"`
-	BlueprintTypeID int        `json:"blueprint_type_id,omitempty"`
-	JobTimeSeconds float64     `json:"job_time_seconds,omitempty"`
-	Children       []*CostNode `json:"children,omitempty"`
+	TypeID              int         `json:"type_id"`
+	TypeName            string      `json:"type_name"`
+	Activity            string      `json:"activity,omitempty"`
+	Decision            string      `json:"decision"` // build|buy
+	Quantity            float64     `json:"quantity"`
+	UnitCost            float64     `json:"unit_cost"`
+	TotalCost           float64     `json:"total_cost"`
+	Materials           float64     `json:"materials_cost"`
+	JobFee              float64     `json:"job_fee"`
+	Invention           float64     `json:"invention_cost"`
+	SharePct            float64     `json:"share_pct"`
+	Priced              bool        `json:"priced"`
+	Thin                bool        `json:"thin"`
+	Source              string      `json:"price_source,omitempty"`
+	Confidence          float64     `json:"confidence"`
+	AlternativeCost     float64     `json:"alternative_cost"`
+	AlternativeDecision string      `json:"alternative_decision"`
+	Savings             float64     `json:"savings"`
+	MaterialsUnit       float64     `json:"materials_unit"`
+	JobFeeUnit          float64     `json:"job_fee_unit"`
+	InventionUnit       float64     `json:"invention_unit"`
+	VolumeM3            float64     `json:"volume_m3"`
+	PricedChildren      int         `json:"priced_children"`
+	TotalChildren       int         `json:"total_children"`
+	RecipeID            int         `json:"recipe_id,omitempty"`
+	BlueprintTypeID     int         `json:"blueprint_type_id,omitempty"`
+	JobTimeSeconds      float64     `json:"job_time_seconds,omitempty"`
+	Children            []*CostNode `json:"children,omitempty"`
 }
 
 // InventionDetail documents the probabilistic invention estimate.
 type InventionDetail struct {
-	BlueprintTypeID int     `json:"blueprint_type_id"`
-	SuccessChance   float64 `json:"success_chance"`
-	ExpectedAttempts float64 `json:"expected_attempts"`
-	AttemptCost     float64 `json:"attempt_cost"`
-	ExpectedSuccessCost float64 `json:"expected_success_cost"`
-	RunsPerSuccess  int     `json:"runs_per_success"`
-	CostForJob      float64 `json:"cost_for_job"`
-	Materials       []string `json:"materials,omitempty"`
+	BlueprintTypeID     int      `json:"blueprint_type_id"`
+	SuccessChance       float64  `json:"success_chance"`
+	ExpectedAttempts    float64  `json:"expected_attempts"`
+	AttemptCost         float64  `json:"attempt_cost"`
+	ExpectedSuccessCost float64  `json:"expected_success_cost"`
+	RunsPerSuccess      int      `json:"runs_per_success"`
+	CostForJob          float64  `json:"cost_for_job"`
+	Materials           []string `json:"materials,omitempty"`
 }
 
 // IndustryCostResult is the stable response shape for POST /industry/cost and
@@ -154,15 +174,15 @@ type evalKey struct {
 }
 
 type evalResult struct {
-	Node       *CostNode
-	TotalCost  float64
-	Units      float64
-	UnitCost   float64
-	Priced     int
-	Total      int
-	Unpriced   []string
-	Thin       []string
-	CycleHit   bool
+	Node      *CostNode
+	TotalCost float64
+	Units     float64
+	UnitCost  float64
+	Priced    int
+	Total     int
+	Unpriced  []string
+	Thin      []string
+	CycleHit  bool
 }
 
 type costEngine struct {
@@ -172,15 +192,18 @@ type costEngine struct {
 	Prices  map[int]PriceQuote
 	Globals map[int]GlobalPrice
 	SCI     map[string]float64
+	// Forecasts optionally overrides input prices with stored predictions.
+	Forecasts map[int]ForecastPrice
 
-	MaxDepth int
-	MaxNodes int
-	nodes    int
-	memo     map[evalKey]*evalResult
-	visiting map[int]bool
-	warnings []string
-	warnSet  map[string]bool
-	missingSCI bool
+	MaxDepth       int
+	MaxNodes       int
+	nodes          int
+	memo           map[evalKey]*evalResult
+	visiting       map[int]bool
+	warnings       []string
+	warnSet        map[string]bool
+	missingSCI     bool
+	unmetSkillReqs int
 }
 
 func newCostEngine(g *IndustryGraph, p IndustryProfile, mode string, prices map[int]PriceQuote, globals map[int]GlobalPrice, sci map[string]float64) *costEngine {
@@ -195,11 +218,42 @@ func newCostEngine(g *IndustryGraph, p IndustryProfile, mode string, prices map[
 	}
 }
 
-func (e *costEngine) warn(msg string) {
+func (e *costEngine) warn(msg string) bool {
 	if !e.warnSet[msg] {
 		e.warnSet[msg] = true
 		e.warnings = append(e.warnings, msg)
+		return true
 	}
+	return false
+}
+
+// checkRecipeSkills warns when a recipe requires a skill level above the
+// profile's assumed required-skill level and counts each unmet requirement.
+func (e *costEngine) checkRecipeSkills(recipe RecipeRecord, p IndustryProfile) {
+	for _, sk := range recipe.Skills {
+		if sk.Level > p.RequiredSkillLevel {
+			msg := fmt.Sprintf("blueprint skill %s requires level %d; profile assumes %d",
+				e.Graph.typeName(sk.SkillTypeID), sk.Level, p.RequiredSkillLevel)
+			if e.warn(msg) {
+				e.unmetSkillReqs++
+			}
+		}
+	}
+}
+
+func (e *costEngine) jobTime(recipe RecipeRecord, p IndustryProfile) float64 {
+	return JobTimeSecondsWithTypes(recipe, p, e.Graph.Types)
+}
+
+func nodeConfidence(priced, total int, thin []string) float64 {
+	conf := 100.0
+	if total > 0 {
+		conf -= 60 * float64(total-priced) / float64(total)
+	}
+	if len(thin) > 0 {
+		conf -= math.Min(20, float64(len(thin))*5)
+	}
+	return math.Max(0, math.Min(100, conf))
 }
 
 func (e *costEngine) sciFor(activity string) float64 {
@@ -280,6 +334,10 @@ func (e *costEngine) eivPrice(typeID int) (float64, bool) {
 }
 
 func (e *costEngine) priceOf(typeID int) (float64, PriceQuote, bool) {
+	if fp, ok := e.Forecasts[typeID]; ok && fp.PredictedSellP5 > 0 {
+		q := PriceQuote{TypeID: typeID, Price: fp.PredictedSellP5, Available: true, Fallback: "forecast"}
+		return q.Price, q, true
+	}
 	q := e.quote(typeID)
 	return q.Price, q, q.Available
 }
@@ -316,6 +374,7 @@ func (e *costEngine) evaluate(typeID int, runs int, depth int) *evalResult {
 	if recipe.Activity == "reaction" {
 		eff.ME, eff.TE = 0, 0
 	}
+	e.checkRecipeSkills(recipe, eff)
 	outQty := max(recipe.OutputQuantity, 1)
 	units := float64(outQty * runs)
 
@@ -371,6 +430,15 @@ func (e *costEngine) evaluate(typeID int, runs int, depth int) *evalResult {
 			node := scaleCostNode(built.Node, share)
 			node.Quantity = qty
 			node.TotalCost = consumedTotal
+			if buyOK && buyPrice > 0 {
+				node.AlternativeCost = buyPrice
+				node.AlternativeDecision = "buy"
+				node.Savings = (buyPrice - node.UnitCost) * qty
+			} else {
+				node.AlternativeCost = 0
+				node.AlternativeDecision = ""
+				node.Savings = 0
+			}
 			children = append(children, node)
 			materialCost += consumedTotal
 			priced += built.Priced
@@ -389,13 +457,29 @@ func (e *costEngine) evaluate(typeID int, runs int, depth int) *evalResult {
 			}
 			cost := qty * buyPrice
 			materialCost += cost
+			leafConf := 100.0
+			if !buyOK {
+				leafConf = 10
+			} else if buyQuote.Thin {
+				leafConf = 55
+			}
 			leaf := &CostNode{
 				TypeID: in.MaterialTypeID, TypeName: e.Graph.typeName(in.MaterialTypeID),
 				Activity: "", Decision: "buy", Quantity: qty, UnitCost: buyPrice, TotalCost: cost,
-				Priced: buyOK, Thin: buyQuote.Thin, Source: buyQuote.Fallback,
+				Priced: buyOK, Thin: buyQuote.Thin, Source: buyQuote.Fallback, Confidence: leafConf,
+				VolumeM3: SDEPackagedVolume(e.Graph.Types, in.MaterialTypeID) * qty,
 			}
 			if buyQuote.Fallback != "" {
 				leaf.Source = buyQuote.Fallback
+			}
+			// In optimal/full_chain a build alternative was evaluated even when
+			// buying won; report it (direct mode deliberately skips this).
+			if built != nil && built.UnitCost > 0 {
+				leaf.AlternativeCost = built.UnitCost
+				leaf.AlternativeDecision = "build"
+				if buyOK {
+					leaf.Savings = (built.UnitCost - buyPrice) * qty
+				}
 			}
 			children = append(children, leaf)
 		}
@@ -416,20 +500,39 @@ func (e *costEngine) evaluate(typeID int, runs int, depth int) *evalResult {
 	}
 	jobCost := materialCost + jobFee + inventionCost
 	unitCost := 0.0
+	materialsUnit, jobFeeUnit, inventionUnit := 0.0, 0.0, 0.0
 	if units > 0 {
 		unitCost = jobCost / units
+		materialsUnit = materialCost / units
+		jobFeeUnit = jobFee / units
+		inventionUnit = inventionCost / units
+	}
+	pricedChildren, totalChildren := 0, len(children)
+	for _, ch := range children {
+		if ch.Priced {
+			pricedChildren++
+		}
 	}
 	node := &CostNode{
 		TypeID: typeID, TypeName: e.Graph.typeName(typeID), Activity: recipe.Activity, Decision: "build",
 		Quantity: units, UnitCost: unitCost, TotalCost: jobCost,
 		Materials: materialCost, JobFee: jobFee, Invention: inventionCost,
 		Priced: len(unpriced) == 0, Thin: len(thin) > 0,
+		Confidence:    nodeConfidence(priced, total, thin),
+		MaterialsUnit: materialsUnit, JobFeeUnit: jobFeeUnit, InventionUnit: inventionUnit,
+		VolumeM3:       SDEPackagedVolume(e.Graph.Types, typeID) * units,
+		PricedChildren: pricedChildren, TotalChildren: totalChildren,
 		RecipeID: recipe.RecipeID, BlueprintTypeID: recipe.BlueprintTypeID,
-		JobTimeSeconds: JobTimeSeconds(recipe, eff) * float64(runs),
-		Children: children,
+		JobTimeSeconds: e.jobTime(recipe, eff) * float64(runs),
+		Children:       children,
+	}
+	if altPrice, _, altOK := e.priceOf(typeID); altOK && altPrice > 0 {
+		node.AlternativeCost = altPrice
+		node.AlternativeDecision = "buy"
+		node.Savings = (altPrice - unitCost) * units
 	}
 	res := &evalResult{Node: node, TotalCost: jobCost, Units: units, UnitCost: unitCost,
-		Priced: priced, Total: total, Unpriced: dedupeStrings(unpriced), Thin: dedupeStrings(thin)}
+		Priced: priced, Total: total, Unpriced: industryDedupeStrings(unpriced), Thin: industryDedupeStrings(thin)}
 	e.memo[key] = res
 	return cloneEval(res)
 }
@@ -437,9 +540,16 @@ func (e *costEngine) evaluate(typeID int, runs int, depth int) *evalResult {
 func (e *costEngine) buyLeaf(typeID int, qty float64) *evalResult {
 	price, q, ok := e.priceOf(typeID)
 	cost := price * qty
+	conf := 100.0
+	if !ok {
+		conf = 10
+	} else if q.Thin {
+		conf = 55
+	}
 	node := &CostNode{
 		TypeID: typeID, TypeName: e.Graph.typeName(typeID), Decision: "buy", Quantity: qty,
 		UnitCost: price, TotalCost: cost, Priced: ok, Thin: q.Thin, Source: q.Fallback,
+		Confidence: conf, VolumeM3: SDEPackagedVolume(e.Graph.Types, typeID) * qty,
 	}
 	if !ok {
 		e.warn(fmt.Sprintf("no price for %s (%d)", e.Graph.typeName(typeID), typeID))
@@ -523,6 +633,8 @@ func scaleCostNode(n *CostNode, factor float64) *CostNode {
 	c.Materials *= factor
 	c.JobFee *= factor
 	c.Invention *= factor
+	c.Savings *= factor
+	c.VolumeM3 *= factor
 	if len(n.Children) > 0 {
 		c.Children = make([]*CostNode, len(n.Children))
 		for i, ch := range n.Children {
@@ -543,7 +655,7 @@ func cloneEval(r *evalResult) *evalResult {
 	return &c
 }
 
-func dedupeStrings(in []string) []string {
+func industryDedupeStrings(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
@@ -627,9 +739,15 @@ func (i *Industry) computeCost(req IndustryCostRequest, graph *IndustryGraph, pr
 	default:
 		return nil, fmt.Errorf("%w: mode must be direct, full_chain or optimal", ErrInvalidInput)
 	}
-	profile, err := ResolveIndustryProfile(req.Profile, req.Overrides)
-	if err != nil {
-		return nil, err
+	var profile IndustryProfile
+	var err error
+	if req.ResolvedProfile != nil {
+		profile = *req.ResolvedProfile
+	} else {
+		profile, err = ResolveIndustryProfile(req.Profile, req.Overrides)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if req.LocationID > 0 {
 		profile.LocationID = req.LocationID
@@ -677,6 +795,7 @@ func (i *Industry) computeCost(req IndustryCostRequest, graph *IndustryGraph, pr
 	}
 	profile.Runs = runs
 	eng := newCostEngine(graph, profile, mode, prices, globals, sci)
+	eng.Forecasts = req.ForecastPrices
 	res := eng.evaluate(typeID, runs, 0)
 	if res == nil || res.Node == nil {
 		return nil, fmt.Errorf("%w: could not evaluate recipe for type %d", ErrInvalidInput, req.TypeID)
@@ -727,7 +846,11 @@ func (i *Industry) computeCost(req IndustryCostRequest, graph *IndustryGraph, pr
 			break
 		}
 	}
+	if eng.unmetSkillReqs > 0 {
+		confidence -= 3 * float64(eng.unmetSkillReqs)
+	}
 	confidence = math.Max(0, math.Min(100, confidence))
+	root.Confidence = confidence
 
 	q := eng.quote(typeID)
 	outputQuote := prices[typeID]
@@ -756,7 +879,7 @@ func (i *Industry) computeCost(req IndustryCostRequest, graph *IndustryGraph, pr
 	if res.TotalCost > 0 {
 		roi = profitJob / res.TotalCost * 100
 	}
-	runTime := JobTimeSeconds(recipe, applyReactionZeroTE(profile, recipe.Activity)) * float64(runs)
+	runTime := root.JobTimeSeconds
 	iskHour := 0.0
 	if runTime > 0 {
 		iskHour = profitJob / (runTime / 3600)
@@ -847,6 +970,10 @@ type IndustryCostRequest struct {
 	RegionID   int                `json:"region_id,omitempty"`
 	LocationID int                `json:"location_id,omitempty"`
 	PriceBasis string             `json:"price_basis,omitempty"`
+	// ResolvedProfile and ForecastPrices are internal hooks for build-location
+	// comparison and forecast cost bands; they are never serialized.
+	ResolvedProfile *IndustryProfile      `json:"-"`
+	ForecastPrices  map[int]ForecastPrice `json:"-"`
 }
 
 func sortedKeys(m map[string]bool) []string {

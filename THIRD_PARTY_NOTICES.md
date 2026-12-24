@@ -26,7 +26,8 @@ adding donations, advertising, paid tiers or other commercial use.
 ## EVE Swagger Interface (ESI)
 
 Market orders, daily market history, public contracts, public routes, universe
-names/types/stations, global average/adjusted prices, server status and
+names/types/stations, global average/adjusted prices, server status, public
+killmails (via provider-supplied id and hash), public insurance prices and
 industry system cost indices come from the public EVE Swagger Interface:
 
 - <https://developers.eveonline.com/>
@@ -61,13 +62,13 @@ these mirrors available. Please respect their bandwidth and terms; set
 
 ## Zkillboard
 
-System Threat enrichment reads the public Zkillboard statistics API
-(`https://zkillboard.com/api`) for a bounded set of highest-scoring solar
-systems, once per day by default, with `EDEN_ZKILL_RPS=1`. Zkillboard data is
-aggregated community killboard data, not official CCP/Fenris Creations data,
-and its estimates are approximations. Eden Index is not affiliated with or
-endorsed by Zkillboard. Please keep requests polite and respect Zkillboard's
-terms.
+Zkillboard enrichment reads the public Zkillboard statistics API and, for
+Combat & Battle Intelligence imports, resolves user-supplied zKillboard kill and
+related references to ESI killmail ids/hashes. Zkillboard data is aggregated
+community killboard data, not official CCP/Fenris Creations data, and its
+estimates are approximations. Eden Index is not affiliated with or endorsed by
+Zkillboard. Please keep requests polite and respect Zkillboard's terms; the
+shared `EDEN_ZKILL_RPS=1` limit applies to both features.
 
 ## EVE Contract Radar
 

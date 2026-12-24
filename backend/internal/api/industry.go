@@ -24,6 +24,7 @@ func (s *Server) industryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/industry/cost", s.industryCost)
 	mux.HandleFunc("POST /api/v1/industry/tree", s.industryTree)
 	mux.HandleFunc("GET /api/v1/industry/margin", s.industryMargin)
+	mux.HandleFunc("GET /api/v1/industry/sourcing", s.industrySourcing)
 	mux.HandleFunc("GET /api/v1/industry/history", s.industryHistory)
 	mux.HandleFunc("GET /api/v1/industry/forecast", s.industryForecast)
 	mux.HandleFunc("POST /api/v1/industry/plan", s.industryPlan)
@@ -234,12 +235,13 @@ func (s *Server) industryMargin(w http.ResponseWriter, r *http.Request) {
 				strconv.FormatFloat(o.ROIPct, 'f', 2, 64), strconv.FormatFloat(o.ProfitPerJob, 'f', 2, 64),
 				strconv.FormatFloat(o.Capital, 'f', 2, 64), strconv.FormatFloat(o.ISKPerHour, 'f', 2, 64),
 				strconv.FormatFloat(o.Confidence, 'f', 1, 64), strconv.Itoa(o.PricedInputs), strconv.Itoa(o.TotalInputs), o.ComputedAt,
+				strconv.FormatInt(o.SellVolume, 10), strconv.FormatInt(o.BuyVolume, 10), strconv.FormatFloat(o.LiquidityScore, 'f', 2, 64),
 			})
 		}
 		name := fmt.Sprintf("industry-margin-%d-%s-%s", regionID, profileID, sortBy)
 		if err := writeCSVWithMeta(w, name, []string{"type_id", "type_name", "blueprint_type_id", "activity", "unit_cost", "total_cost",
 			"sell_p5", "buy_max", "net_sell", "margin_pct", "roi_pct", "profit_per_job", "capital", "isk_per_hour", "confidence",
-			"priced_inputs", "total_inputs", "computed_at"}, out, &exportMeta{Total: len(rows)}); err != nil {
+			"priced_inputs", "total_inputs", "computed_at", "sell_volume", "buy_volume", "liquidity_score"}, out, &exportMeta{Total: len(rows)}); err != nil {
 			log.Printf("export industry margin: %v", err)
 		}
 		return
@@ -310,6 +312,7 @@ func overrideQuery(r *http.Request) *service.IndustryOverrides {
 	intPtr("industry_level", &ov.IndustryLevel)
 	intPtr("advanced_industry_level", &ov.AdvancedIndustryLevel)
 	intPtr("reactions_level", &ov.ReactionsLevel)
+	intPtr("required_skill_level", &ov.RequiredSkillLevel)
 	strPtr("structure", &ov.Structure)
 	floatPtr("rig_mat_bonus", &ov.RigMatBonus)
 	floatPtr("rig_time_bonus", &ov.RigTimeBonus)
@@ -332,6 +335,39 @@ func overrideQuery(r *http.Request) *service.IndustryOverrides {
 		return nil
 	}
 	return ov
+}
+
+func (s *Server) industrySourcing(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := service.SourcingRequest{
+		TypeID:          intParam(r, "type_id", intParam(r, "typeId", 0)),
+		RegionID:        intParam(r, "region", service.ReferenceRegion),
+		Profile:         q.Get("profile"),
+		Mode:            q.Get("mode"),
+		Quantity:        intParam(r, "quantity", 1),
+		Runs:            intParam(r, "runs", 0),
+		Overrides:       overrideQuery(r),
+		PriceBasis:      q.Get("price_basis"),
+		FreightISKPerM3: floatParam(r, "freight", 1000),
+		CargoM3:         floatParam(r, "cargo", 60000),
+		Limit:           intParam(r, "limit", 8),
+		FreightSet:      true,
+	}
+	if req.TypeID <= 0 {
+		writeErr(w, http.StatusBadRequest, "type_id is required")
+		return
+	}
+	keyBytes, _ := json.Marshal(req)
+	sum := sha256.Sum256(keyBytes)
+	key := "industrysourcing:" + hex.EncodeToString(sum[:12])
+	v, err := s.cached(key, 2*time.Minute, func() (any, error) {
+		return s.industry.Sourcing(r.Context(), req)
+	})
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) industryHistory(w http.ResponseWriter, r *http.Request) {

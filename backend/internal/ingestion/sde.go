@@ -96,6 +96,13 @@ func (im *SDEImporter) Run(ctx context.Context, rep JobReporter) error {
 		return err
 	}
 	rep.AddItems(len(parsed.Recipes))
+	if len(parsed.SolarSystems) > 0 {
+		if err := im.DB.UpsertSolarSystems(ctx, parsed.SolarSystems); err != nil {
+			rep.Error("SDE solar systems", err)
+		} else {
+			rep.Progress(fmt.Sprintf("updated %d solar systems with exact security and constellation data", len(parsed.SolarSystems)))
+		}
+	}
 	if parsed.Import.Notes != "" {
 		rep.Progress(parsed.Import.Notes)
 	}
@@ -218,13 +225,14 @@ type ParsedSDE struct {
 	Import         service.SDEImport
 	Types          []service.SDEType
 	Recipes        []service.RecipeRecord
+	SolarSystems   []service.SolarSystem
 	BlueprintCount int
 }
 
 type sdeBlueprint struct {
-	Key                int                     `json:"_key"`
+	Key                int                    `json:"_key"`
 	Activities         map[string]sdeActivity `json:"activities"`
-	MaxProductionLimit int                     `json:"maxProductionLimit"`
+	MaxProductionLimit int                    `json:"maxProductionLimit"`
 }
 
 type sdeActivity struct {
@@ -339,12 +347,23 @@ func ParseSDEDirectory(dir, version string) (*ParsedSDE, error) {
 // ParseSDEStreams parses blueprint and type JSONL streams. Used by tests and by
 // callers that already have the tables in memory.
 func ParseSDEStreams(blueprints, types io.Reader, version string) (*ParsedSDE, error) {
+	return ParseSDEStreamsWithDogma(blueprints, types, nil, version)
+}
+
+// ParseSDEStreamsWithDogma parses blueprint, type and optional typeDogma JSONL
+// streams. A nil typeDogma reader is treated as an empty table.
+func ParseSDEStreamsWithDogma(blueprints, types, typeDogma io.Reader, version string) (*ParsedSDE, error) {
 	open := func(name string) (io.ReadCloser, error) {
 		switch name {
 		case "blueprints.jsonl":
 			return io.NopCloser(blueprints), nil
 		case "types.jsonl":
 			return io.NopCloser(types), nil
+		case "typeDogma.jsonl":
+			if typeDogma == nil {
+				return io.NopCloser(strings.NewReader("")), nil
+			}
+			return io.NopCloser(typeDogma), nil
 		case "groups.jsonl", "categories.jsonl", "marketGroups.jsonl":
 			return io.NopCloser(strings.NewReader("")), nil
 		default:
@@ -352,6 +371,54 @@ func ParseSDEStreams(blueprints, types io.Reader, version string) (*ParsedSDE, e
 		}
 	}
 	return parseSDEReaders(open, version, "stream")
+}
+
+type sdeDogmaAttribute struct {
+	AttributeID int     `json:"attributeID"`
+	Value       float64 `json:"value"`
+}
+
+type sdeTypeDogmaRow struct {
+	Key             int                 `json:"_key"`
+	DogmaAttributes []sdeDogmaAttribute `json:"dogmaAttributes"`
+}
+
+const dogmaManufactureTimePerLevel = 1982
+
+// applyTypeDogma reads the optional typeDogma.jsonl table and records
+// manufactureTimePerLevel (attribute 1982) on referenced types.
+func applyTypeDogma(open func(string) (io.ReadCloser, error), parsed *ParsedSDE, needed map[int]bool) {
+	rc, err := open("typeDogma.jsonl")
+	if err != nil {
+		return
+	}
+	defer rc.Close()
+	bonuses := map[int]float64{}
+	sc := newJSONLScanner(rc)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var row sdeTypeDogmaRow
+		if err := json.Unmarshal(line, &row); err != nil || row.Key == 0 {
+			continue
+		}
+		if !needed[row.Key] {
+			continue
+		}
+		for _, a := range row.DogmaAttributes {
+			if a.AttributeID == dogmaManufactureTimePerLevel {
+				bonuses[row.Key] = a.Value
+				break
+			}
+		}
+	}
+	for i := range parsed.Types {
+		if v, ok := bonuses[parsed.Types[i].TypeID]; ok {
+			parsed.Types[i].TimeBonusPerLevel = v
+		}
+	}
 }
 
 func parseSDEReaders(open func(string) (io.ReadCloser, error), version, source string) (*ParsedSDE, error) {
@@ -539,7 +606,83 @@ func parseSDEReaders(open func(string) (io.ReadCloser, error), version, source s
 	}
 	parsed.Import.Notes = fmt.Sprintf("parsed %d blueprints, %d recipes, %d referenced types (%d missing names)",
 		parsed.BlueprintCount, len(parsed.Recipes), len(parsed.Types), len(missing))
+	// 4. Optional dogma attributes (e.g. manufacturing-time skill bonuses).
+	applyTypeDogma(open, parsed, needed)
+	// 5. Optional map tables: exact solar-system security/geometry and names.
+	applySDESolarSystems(open, parsed)
 	return parsed, nil
+}
+
+type sdeMapName struct {
+	Key  int             `json:"_key"`
+	Name json.RawMessage `json:"name"`
+}
+
+type sdeSolarSystemRow struct {
+	Key             int             `json:"_key"`
+	Name            json.RawMessage `json:"name"`
+	ConstellationID int             `json:"constellationID"`
+	RegionID        int             `json:"regionID"`
+	SecurityStatus  float64         `json:"securityStatus"`
+	Position        struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+		Z float64 `json:"z"`
+	} `json:"position"`
+}
+
+// applySDESolarSystems reads optional mapConstellations.jsonl and
+// mapSolarSystems.jsonl tables so solar_systems carries exact security and
+// constellation names instead of only the MER metagroup approximation.
+func applySDESolarSystems(open func(string) (io.ReadCloser, error), parsed *ParsedSDE) {
+	constellationNames := map[int]string{}
+	if rc, err := open("mapConstellations.jsonl"); err == nil {
+		sc := newJSONLScanner(rc)
+		for sc.Scan() {
+			var c sdeMapName
+			if json.Unmarshal(sc.Bytes(), &c) == nil && c.Key != 0 {
+				constellationNames[c.Key] = localName(c.Name)
+			}
+		}
+		_ = rc.Close()
+	}
+	rc, err := open("mapSolarSystems.jsonl")
+	if err != nil {
+		return
+	}
+	defer rc.Close()
+	sc := newJSONLScanner(rc)
+	out := make([]service.SolarSystem, 0, 8192)
+	for sc.Scan() {
+		var s sdeSolarSystemRow
+		if json.Unmarshal(sc.Bytes(), &s) != nil || s.Key <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(localName(s.Name))
+		if name == "" {
+			continue
+		}
+		// Map-region ids from the SDE line up with ESI region ids; skip lines
+		// without a plausible region so bogus rows cannot pollute joins.
+		if s.RegionID <= 0 {
+			continue
+		}
+		out = append(out, service.SolarSystem{
+			SystemID:      s.Key,
+			Name:          name,
+			RegionID:      s.RegionID,
+			Security:      s.SecurityStatus,
+			SecurityBand:  service.SecurityBandFor(s.RegionID, s.SecurityStatus),
+			Constellation: constellationNames[s.ConstellationID],
+			X:             s.Position.X,
+			Y:             s.Position.Y,
+			Z:             s.Position.Z,
+		})
+	}
+	if len(out) > 0 {
+		sort.Slice(out, func(i, j int) bool { return out[i].SystemID < out[j].SystemID })
+		parsed.SolarSystems = out
+	}
 }
 
 // dedupeRecipe removes repeated skill entries and combines repeated material

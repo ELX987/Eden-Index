@@ -151,6 +151,21 @@ export const api = {
     plan: (body) => request('/industry/plan', { method: 'POST', body: JSON.stringify(body) }),
     basket: (body) => request('/industry/basket', { method: 'POST', body: JSON.stringify(body) }),
     bpcValue: (blueprintId, params) => request(`/industry/blueprints/${blueprintId}/bpc-value${qs(params)}`),
+    sourcing: (params, signal) => request(`/industry/sourcing${qs(params)}`, { signal }),
+  },
+  combat: {
+    overview: (params, signal) => request(`/combat/overview${qs(params)}`, { signal }),
+    battles: (params, signal) => request(`/battles${qs(params)}`, { signal }),
+    battle: (id, signal) => request(`/battles/${id}`, { signal }),
+    killmails: (id, params, signal) => request(`/battles/${id}/killmails${qs(params)}`, { signal }),
+    importBattle: (body, signal) => request('/battles/import', { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60000 }),
+    importStatus: (jobId, signal) => request(`/battles/import/${encodeURIComponent(jobId)}`, { signal }),
+    revalue: (id) => request(`/battles/${id}/revalue`, { method: 'POST', body: JSON.stringify({}), timeoutMs: 120000 }),
+    region: (regionId, params, signal) => request(`/regions/${regionId}/combat${qs(params)}`, { signal }),
+    system: (systemId, params, signal) => request(`/combat/systems/${systemId}${qs(params)}`, { signal }),
+    killmail: (id, signal) => request(`/killmails/${id}`, { signal }),
+    battleCsvUrl: (id) => csvUrl(`/battles/${id}/export`),
+    battleExport: (id, format = 'json', signal) => request(`/battles/${id}/export${qs({ format })}`, { signal }),
   },
 }
 

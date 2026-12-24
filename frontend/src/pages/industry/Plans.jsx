@@ -3,23 +3,38 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api, FORGE } from '../../api.js'
 import { useApi, useRegions } from '../../hooks.js'
 import { isk, num, pct } from '../../format.js'
+import { downloadText } from '../../download.js'
+import { copyText } from '../../clipboard.js'
 import { Card, ErrorBox, Loading, Price, RegionSelect, SortTable, TypeLink } from '../../components/ui.jsx'
 import TypeSearch from '../../components/TypeSearch.jsx'
 import { formatDuration, ModeSelect, ProfileSelect, WarningList } from './shared.jsx'
+import {
+  DEFAULT_CARGO_M3,
+  DEFAULT_FREIGHT_ISK_PER_M3,
+  buildPlanQuery,
+  formatM3,
+  parsePlanImport,
+  parsePlanQuery,
+  planShoppingCsv,
+} from './industryLogic.js'
 
 export default function IndustryPlans() {
   const regions = useRegions()
   const [search] = useSearchParams()
+  const [initial] = useState(() => parsePlanQuery(search.toString()))
   const profiles = useApi(() => api.industry.profiles(), [])
   const [type, setType] = useState(null)
-  const [quantity, setQuantity] = useState(100)
-  const [profileId, setProfileId] = useState('npc-max')
-  const [mode, setMode] = useState('direct')
-  const [regionId, setRegionId] = useState(FORGE)
-  const [deadlineDays, setDeadlineDays] = useState(7)
-  const [budget, setBudget] = useState(0)
-  const [meOverride, setMeOverride] = useState('')
-  const [teOverride, setTeOverride] = useState('')
+  const [quantity, setQuantity] = useState(initial.quantity ?? 100)
+  const [profileId, setProfileId] = useState(initial.profileId ?? 'npc-max')
+  const [mode, setMode] = useState(initial.mode ?? 'direct')
+  const [regionId, setRegionId] = useState(initial.regionId ?? FORGE)
+  const [deadlineDays, setDeadlineDays] = useState(initial.deadlineDays ?? 7)
+  const [budget, setBudget] = useState(initial.budget ?? 0)
+  const [meOverride, setMeOverride] = useState(initial.me != null ? String(initial.me) : '')
+  const [teOverride, setTeOverride] = useState(initial.te != null ? String(initial.te) : '')
+  const [runsOverride, setRunsOverride] = useState(initial.runs != null ? String(initial.runs) : '')
+  const [cargoM3, setCargoM3] = useState(initial.cargo ?? DEFAULT_CARGO_M3)
+  const [freightIskPerM3, setFreightIskPerM3] = useState(initial.freight ?? DEFAULT_FREIGHT_ISK_PER_M3)
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -27,8 +42,11 @@ export default function IndustryPlans() {
     try { return JSON.parse(localStorage.getItem('eden.industry.plans.v1') || '[]') } catch { return [] }
   })
   const [planName, setPlanName] = useState('')
+  const [importText, setImportText] = useState('')
+  const [importMsg, setImportMsg] = useState('')
+  const [importError, setImportError] = useState(false)
 
-  const prefill = Number(search.get('type'))
+  const prefill = initial.typeId
   useEffect(() => {
     if (!prefill) return
     api.type(prefill).then((d) => setType({ type_id: prefill, name: d?.type?.name || `#${prefill}` })).catch(() => setType({ type_id: prefill, name: `#${prefill}` }))
@@ -42,10 +60,13 @@ export default function IndustryPlans() {
       const overrides = {}
       if (meOverride !== '') overrides.me = Math.max(0, Math.min(10, Number(meOverride) || 0))
       if (teOverride !== '') overrides.te = Math.max(0, Math.min(20, Number(teOverride) || 0))
+      if (runsOverride !== '') overrides.runs = Math.max(1, Math.min(1000000, Math.floor(Number(runsOverride) || 1)))
       const body = {
         type_id: type.type_id, quantity: Math.max(1, Number(quantity) || 1), mode, profile: profileId,
         region_id: regionId, location_id: regionId,
         deadline_days: Math.max(0, Number(deadlineDays) || 0), budget_isk: Math.max(0, Number(budget) || 0),
+        cargo_m3: Math.max(1, Number(cargoM3) || DEFAULT_CARGO_M3),
+        freight_isk_per_m3: Math.max(0, Number(freightIskPerM3) || 0),
       }
       if (Object.keys(overrides).length) body.overrides = overrides
       const data = await api.industry.plan(body)
@@ -53,30 +74,42 @@ export default function IndustryPlans() {
     } catch (err) { setError(err); setResult(null) } finally { setLoading(false) }
   }
 
-  const download = (name, text, mime) => {
-    const blob = new Blob([text], { type: mime })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url; a.download = name; a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
   const exportJSON = () => {
     if (!result) return
     const clean = { ...result }
-    delete clean._request; delete clean.summary
-    download(`industry-plan-${result.type_id}.json`, JSON.stringify(clean, null, 2), 'application/json')
+    delete clean._request
+    delete clean.summary
+    const payload = {
+      version: 1,
+      exported_at: new Date().toISOString(),
+      request: result._request ?? null,
+      result: clean,
+    }
+    downloadText(`industry-plan-${result.type_id}.json`, JSON.stringify(payload, null, 2), 'application/json')
   }
   const exportCSV = () => {
     if (!result) return
-    const esc = (v) => {
-      const s = v === null || v === undefined ? '' : String(v)
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-    }
-    const rows = [
-      ['type_id', 'type_name', 'quantity', 'unit_price', 'total_cost', 'priced', 'thin', 'price_source'],
-      ...(result.shopping_list ?? []).map((r) => [r.type_id, r.type_name, r.quantity, r.unit_price, r.total_cost, r.priced, !!r.thin, r.fallback]),
-    ]
-    download(`industry-plan-${result.type_id}-shopping.csv`, rows.map((r) => r.map(esc).join(',')).join('\n'), 'text/csv')
+    downloadText(`industry-plan-${result.type_id}-shopping.csv`, planShoppingCsv(result.shopping_list ?? []), 'text/csv')
+  }
+  const copyShareLink = () => {
+    const shareTypeId = result?.type_id ?? type?.type_id
+    if (!shareTypeId) return
+    const qs = buildPlanQuery({
+      typeId: shareTypeId,
+      quantity: Math.max(1, Number(quantity) || 1),
+      profileId,
+      mode,
+      regionId,
+      deadlineDays: Math.max(0, Number(deadlineDays) || 0),
+      budget: Math.max(0, Number(budget) || 0),
+      me: meOverride !== '' ? Number(meOverride) : null,
+      te: teOverride !== '' ? Number(teOverride) : null,
+      runs: runsOverride !== '' ? Number(runsOverride) : null,
+      cargo: Math.max(1, Number(cargoM3) || DEFAULT_CARGO_M3),
+      freight: Math.max(0, Number(freightIskPerM3) || 0),
+    }).toString()
+    const url = `${window.location.origin}/industry/plans${qs ? `?${qs}` : ''}`
+    copyText(url, 'Copied plan share link')
   }
   const persistPlans = (list) => {
     setSavedPlans(list)
@@ -103,8 +136,61 @@ export default function IndustryPlans() {
     setBudget(req.budget_isk ?? 0)
     setMeOverride(req.overrides?.me != null ? String(req.overrides.me) : '')
     setTeOverride(req.overrides?.te != null ? String(req.overrides.te) : '')
+    setRunsOverride(req.overrides?.runs != null ? String(req.overrides.runs) : '')
+    if (req.cargo_m3 != null) setCargoM3(Number(req.cargo_m3))
+    if (req.freight_isk_per_m3 != null) setFreightIskPerM3(Number(req.freight_isk_per_m3))
     setError(null)
   }
+  const importPlanText = (text) => {
+    const parsed = parsePlanImport(text)
+    if (!parsed) {
+      setImportMsg('Could not parse that plan JSON. Expected a saved/exported plan or a plan request.')
+      setImportError(true)
+      return false
+    }
+    const req = parsed.request ?? {}
+    if (parsed.result?.type_id ?? req.type_id) {
+      const tid = parsed.result?.type_id ?? req.type_id
+      setType({ type_id: tid, name: parsed.result?.type_name || `#${tid}` })
+    }
+    if (req.quantity != null) setQuantity(Math.max(1, Math.floor(Number(req.quantity) || 1)))
+    if (req.profile) setProfileId(req.profile)
+    if (req.mode) setMode(req.mode)
+    if (req.region_id) setRegionId(req.region_id)
+    if (req.deadline_days != null) setDeadlineDays(Math.max(0, Number(req.deadline_days) || 0))
+    if (req.budget_isk != null) setBudget(Math.max(0, Number(req.budget_isk) || 0))
+    setMeOverride(req.overrides?.me != null ? String(req.overrides.me) : '')
+    setTeOverride(req.overrides?.te != null ? String(req.overrides.te) : '')
+    setRunsOverride(req.overrides?.runs != null ? String(req.overrides.runs) : '')
+    if (req.cargo_m3 != null) setCargoM3(Number(req.cargo_m3))
+    if (req.freight_isk_per_m3 != null) setFreightIskPerM3(Number(req.freight_isk_per_m3))
+    if (parsed.result) {
+      setResult({ ...parsed.result, _request: parsed.request })
+      setPlanName(parsed.name || '')
+    } else {
+      setResult(null)
+      setPlanName(parsed.name || '')
+    }
+    setError(null)
+    setImportMsg(parsed.result ? 'Plan imported into the calculator view.' : 'Plan request loaded into the form.')
+    setImportError(false)
+    return true
+  }
+  const onImportFile = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    file.text()
+      .then((text) => { setImportText(text); importPlanText(text) })
+      .catch(() => { setImportMsg('Could not read that file.'); setImportError(true) })
+    e.target.value = ''
+  }
+
+  const shopping = result?.shopping_list ?? []
+  const hasVolumes = shopping.some((r) => r.packaged_volume != null || r.volume_m3 != null)
+  const hasLogistics = result && (
+    result.total_volume_m3 != null || result.shopping_volume_m3 != null ||
+    result.trips != null || result.estimated_freight_isk != null
+  )
 
   return (
     <>
@@ -130,10 +216,15 @@ export default function IndustryPlans() {
           <label className="field">Budget (ISK, 0 = none)<input type="number" min="0" step="1000000" value={budget} onChange={(e) => setBudget(Math.max(0, Number(e.target.value) || 0))} /></label>
           <label className="field">ME % override<input type="number" min="0" max="10" value={meOverride} onChange={(e) => setMeOverride(e.target.value)} placeholder="profile" /></label>
           <label className="field">TE % override<input type="number" min="0" max="20" value={teOverride} onChange={(e) => setTeOverride(e.target.value)} placeholder="profile" /></label>
+          <label className="field">Runs override<input type="number" min="1" step="1" value={runsOverride} onChange={(e) => setRunsOverride(e.target.value)} placeholder="auto" /></label>
+          <label className="field" title="Cargo capacity per trip in m³">Cargo per trip (m³)<input type="number" min="1" step="1000" value={cargoM3} onChange={(e) => setCargoM3(Math.max(1, Number(e.target.value) || DEFAULT_CARGO_M3))} /></label>
+          <label className="field" title="Editable freight estimate per m³; not a live courier quote">Freight estimate (ISK/m³)<input type="number" min="0" step="100" value={freightIskPerM3} onChange={(e) => setFreightIskPerM3(Math.max(0, Number(e.target.value) || 0))} /></label>
           <button className="primary" type="submit" disabled={!type || loading}>{loading ? 'Planning…' : 'Build plan'}</button>
+          <button type="button" className="ghost" disabled={!type} onClick={copyShareLink}>Copy plan link</button>
         </form>
         <p className="small muted" style={{ margin: '10px 0 0' }}>
-          Job count uses the blueprint&apos;s max production limit. Cost and margin use the selected profile and optional ME/TE overrides; the plan API is stateless and saved plans remain browser-side only.
+          Job count uses the blueprint&apos;s max production limit. Cost and margin use the selected profile and optional ME/TE/runs overrides.
+          Volumes, trips and freight are editable estimates; the plan API is stateless and saved plans remain browser-side only.
         </p>
       </Card>
 
@@ -148,13 +239,29 @@ export default function IndustryPlans() {
             <div className="stat"><div className="stat-label">Jobs &amp; time</div><div className="stat-value">{result.jobs} job{result.jobs === 1 ? '' : 's'}</div><div className="stat-sub">{formatDuration(result.job_time_seconds)} · deadline {result.deadline_ok ? 'OK' : 'missed'}</div></div>
             <div className="stat"><div className="stat-label">ROI</div><div className="stat-value">{pct(result.roipct ?? result.roi_pct)}</div><div className="stat-sub">{result.profile?.name || result.profile?.id}</div></div>
             <div className="stat"><div className="stat-label">Shopping list</div><div className="stat-value">{result.shopping_list?.length ?? 0}</div><div className="stat-sub">distinct purchased inputs</div></div>
+            {hasLogistics && (
+              <>
+                <div className="stat">
+                  <div className="stat-label">Volumes &amp; trips</div>
+                  <div className="stat-value">{formatM3(result.total_volume_m3)}</div>
+                  <div className="stat-sub">
+                    shopping {formatM3(result.shopping_volume_m3)} · {result.trips ?? '—'} trip{(result.trips ?? 0) === 1 ? '' : 's'} at {formatM3(result.cargo_m3 ?? cargoM3)}
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat-label">Estimated freight</div>
+                  <div className="stat-value">{isk(result.estimated_freight_isk)}</div>
+                  <div className="stat-sub">{isk(result.freight_isk_per_m3 ?? freightIskPerM3, 0)} ISK/m³ · editable estimate</div>
+                </div>
+              </>
+            )}
           </div>
 
           <WarningList warnings={result.warnings} />
 
           <Card
             title="Shopping list"
-            subtitle="Adjusted materials for the whole job, aggregated across all runs; priced with the plan profile's valuation basis."
+            subtitle="Adjusted materials for the whole job, aggregated across all runs; priced with the plan profile's valuation basis. Freight is an editable estimate."
             actions={
               <>
                 <button type="button" className="ghost" onClick={exportCSV}>Export shopping CSV</button>
@@ -164,7 +271,7 @@ export default function IndustryPlans() {
             }
           >
             <SortTable
-              rows={result.shopping_list ?? []}
+              rows={shopping}
               rowKey={(r) => r.type_id}
               initialSort="total_cost"
               pageSize={100}
@@ -173,6 +280,10 @@ export default function IndustryPlans() {
               columns={[
                 { key: 'type_name', label: 'Item', className: 'name', render: (r) => <TypeLink id={r.type_id} name={r.type_name} size={20} /> },
                 { key: 'quantity', label: 'Quantity', num: true, render: (r) => num(r.quantity) },
+                ...(hasVolumes ? [
+                  { key: 'packaged_volume', label: 'Packaged m³/unit', num: true, render: (r) => (r.packaged_volume != null ? Number(r.packaged_volume).toLocaleString(undefined, { maximumFractionDigits: 3 }) : '—') },
+                  { key: 'volume_m3', label: 'Volume m³', num: true, render: (r) => <span className="ind-volume">{formatM3(r.volume_m3)}</span> },
+                ] : []),
                 { key: 'unit_price', label: 'Unit price', num: true, render: (r) => <Price value={r.unit_price} /> },
                 { key: 'total_cost', label: 'Total', num: true, render: (r) => isk(r.total_cost) },
                 { key: 'priced', label: 'Price status', render: (r) => r.priced ? (r.thin ? 'thin market' : 'priced') : 'unpriced' },
@@ -205,10 +316,34 @@ export default function IndustryPlans() {
             <div className="controls">
               <label className="field">Plan name<input type="text" value={planName} onChange={(e) => setPlanName(e.target.value)} placeholder={`${result.type_name} × ${result._request?.quantity ?? result.output_quantity}`} maxLength={80} /></label>
               <button type="button" className="ghost" onClick={savePlan}>Save plan</button>
+              <button type="button" className="ghost" onClick={exportJSON}>Export plan JSON</button>
+              <button type="button" className="ghost" onClick={copyShareLink}>Copy plan link</button>
             </div>
           </Card>
         </>
       )}
+
+      <Card title="Import plan JSON" subtitle="Load a previously saved or exported plan file, or paste its JSON. Nothing leaves this browser.">
+        <div className="ind-import-box">
+          <div className="ind-plan-import-row">
+            <label className="field">Choose JSON file
+              <input type="file" accept="application/json,.json" onChange={onImportFile} />
+            </label>
+            <span className="small muted">or paste JSON below</span>
+          </div>
+          <label className="field">Plan JSON
+            <textarea
+              value={importText}
+              onChange={(e) => { setImportText(e.target.value); setImportMsg(''); setImportError(false) }}
+              placeholder='{"request": {"type_id": …}, "result": {…}}'
+            />
+          </label>
+          <div className="row">
+            <button type="button" className="ghost" disabled={!importText.trim()} onClick={() => importPlanText(importText)}>Import pasted JSON</button>
+            {importMsg && <span className={`small ${importError ? 'ind-import-msg error' : 'muted'}`} role="status">{importMsg}</span>}
+          </div>
+        </div>
+      </Card>
 
       {savedPlans.length > 0 && (
         <Card title="Saved plans" subtitle="Stored locally in this browser.">

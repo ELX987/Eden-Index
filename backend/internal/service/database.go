@@ -112,7 +112,7 @@ func SchemaSQL(driver string) string {
 	if driver == "postgres" {
 		autoID = "BIGSERIAL PRIMARY KEY"
 	}
-	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL()+industrySchemaSQL, "{{AUTOID}}", autoID)
+	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL()+industrySchemaSQL+combatSchemaSQL, "{{AUTOID}}", autoID)
 }
 
 // Dates are stored as ISO-8601 TEXT ('YYYY-MM-DD', timestamps in RFC3339) so
@@ -286,14 +286,14 @@ func (d *Database) migrate(ctx context.Context) error {
 		{"meta_level", "INTEGER NOT NULL DEFAULT 0"},
 		{"market_group_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"special_edition", "INTEGER NOT NULL DEFAULT 0"},
+		{"time_bonus_per_level", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
 	} {
 		if err := d.ensureColumn(ctx, "sde_types", col.name, col.def); err != nil {
 			return err
 		}
 	}
 	for _, col := range []struct{ name, def string }{
-		{"best_buy_region_id", "INTEGER NOT NULL DEFAULT 0"},
-		{"best_buy_region_name", "TEXT NOT NULL DEFAULT ''"},
+		{"best_buy_region_id", "INTEGER NOT NULL DEFAULT 0"}, {"best_buy_region_name", "TEXT NOT NULL DEFAULT ''"},
 		{"best_buy_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
 		{"best_sell_region_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"best_sell_region_name", "TEXT NOT NULL DEFAULT ''"},
@@ -307,6 +307,15 @@ func (d *Database) migrate(ctx context.Context) error {
 	}
 	if err := d.recomputeOutliersOnce(ctx); err != nil {
 		return err
+	}
+	for _, col := range []struct{ name, def string }{
+		{"sell_volume", "BIGINT NOT NULL DEFAULT 0"},
+		{"buy_volume", "BIGINT NOT NULL DEFAULT 0"},
+		{"liquidity_score", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+	} {
+		if err := d.ensureColumn(ctx, "industry_opportunities", col.name, col.def); err != nil {
+			return err
+		}
 	}
 	// Interrupted runs from a previous process are marked as aborted.
 	_, err := d.exec(ctx, `UPDATE job_runs SET status='aborted', finished_at=? WHERE status='running'`, nowStr())

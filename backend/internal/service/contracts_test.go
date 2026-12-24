@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -97,6 +98,9 @@ func TestValueContract(t *testing.T) {
 	}
 	if len(lines) != 5 || lines[2].Priced || lines[2].Note == "" {
 		t.Errorf("bpc line %+v", lines[2])
+	}
+	if v.BPCModelledLines != 0 || v.BPCModelledTotal != 0 || v.ValueSellWithBPC != v.ValueSell || lines[2].BPCModelledValue != nil {
+		t.Errorf("unmodelled BPC should not change canonical value: %+v line %+v", v, lines[2])
 	}
 
 	// A thin market's absurd ask is capped at 1.5x the traded average.
@@ -323,5 +327,108 @@ func seedContracts(t *testing.T, db *Database) {
 	pending, err := db.ContractsNeedingItems(ctx, 10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending %v %v", pending, err)
+	}
+}
+
+func TestContractBPCModelledValue(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDatabase("sqlite", filepath.Join(t.TempDir(), "bpc.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	g := fixtureGraph()
+	var recipes []RecipeRecord
+	for _, recs := range g.ByBlueprint {
+		recipes = append(recipes, recs...)
+	}
+	if err := db.ReplaceSDE(ctx, SDEImport{Build: "test-build", Source: "fixture"}, mapValues(g.Types), recipes); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertRegion(ctx, Region{RegionID: ReferenceRegion, Name: "The Forge", SpaceClass: "Empire"}); err != nil {
+		t.Fatal(err)
+	}
+	f := func(v float64) *float64 { return &v }
+	day := "2026-12-19"
+	if err := db.ReplaceSnapshot(ctx, ReferenceRegion, day, []Snapshot{
+		{TypeID: 34, SellP5: f(10), BuyMax: f(9), SellMin: f(10), SellVolume: 50000, BuyVolume: 50000},
+		{TypeID: 100, SellP5: f(120), BuyMax: f(110), SellMin: f(120), SellVolume: 50000, BuyVolume: 50000},
+		{TypeID: 200, SellP5: f(500), BuyMax: f(480), SellMin: f(500), SellVolume: 50000, BuyVolume: 50000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetRegionSnapshotMeta(ctx, ReferenceRegion, day, 3, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceIndustrySystemIndex(ctx, []IndustrySystemIndex{{SystemID: 30000142, Activity: "manufacturing", CostIndex: 0.01, FetchedAt: "2026-12-19T00:00:00Z"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateTypePrices(ctx, map[int][2]float64{34: {10, 10}, 100: {50, 50}, 200: {400, 400}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	seen := now.Format(time.RFC3339)
+	c := Contract{ContractID: 777, RegionID: ReferenceRegion, Type: "item_exchange", Title: "BPC deal", Price: 100_000,
+		DateIssued: seen, DateExpired: now.Add(48 * time.Hour).Format(time.RFC3339)}
+	if _, err := db.UpsertContracts(ctx, ReferenceRegion, []Contract{c}, seen); err != nil {
+		t.Fatal(err)
+	}
+	me, te, runs := 10, 20, 5
+	if err := db.ReplaceContractItems(ctx, 777, []ContractItem{
+		{RecordID: 1, TypeID: 34, Quantity: 100, Included: true},
+		{RecordID: 2, TypeID: 9001, Quantity: 1, Included: true, BPC: true, ME: &me, TE: &te, Runs: &runs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAnalysis(db)
+	detail, err := a.ContractDetail(ctx, 777, DefaultContractParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Value == nil || detail.Value.BPCModelledLines != 1 || detail.Value.BPCModelledTotal <= 0 {
+		t.Fatalf("detail value = %+v", detail.Value)
+	}
+	if detail.Value.ValueSell != 1000 || detail.Value.ValueSellWithBPC != detail.Value.ValueSell+detail.Value.BPCModelledTotal {
+		t.Fatalf("canonical value changed or BPC not separate: %+v", detail.Value)
+	}
+	var bpcLine *ValuedLine
+	for i := range detail.Lines {
+		if detail.Lines[i].BPC {
+			bpcLine = &detail.Lines[i]
+		}
+	}
+	if bpcLine == nil || bpcLine.Priced || bpcLine.BPCModelledValue == nil || *bpcLine.BPCModelledValue <= 0 ||
+		bpcLine.BPCModelledConfidence == nil || bpcLine.BPCModelledNote == "" || bpcLine.BPCResearchPremium == nil {
+		t.Fatalf("BPC line enrichment = %+v", bpcLine)
+	}
+	if detail.Opportunity.BPCModelledValue == nil || *detail.Opportunity.BPCModelledValue != detail.Value.BPCModelledTotal ||
+		detail.Opportunity.ValueSellWithBPC == nil || *detail.Opportunity.ValueSellWithBPC != detail.Value.ValueSellWithBPC ||
+		detail.Opportunity.NetProfitWithBPC == nil || detail.Opportunity.MarginPctWithBPC == nil {
+		t.Fatalf("detail opportunity BPC fields = %+v", detail.Opportunity)
+	}
+	// The canonical net profit still excludes the BPC value.
+	if detail.Opportunity.NetProfit == nil || *detail.Opportunity.NetProfit >= *detail.Opportunity.NetProfitWithBPC {
+		t.Fatalf("canonical net profit %v vs with BPC %v", detail.Opportunity.NetProfit, detail.Opportunity.NetProfitWithBPC)
+	}
+	warned := false
+	for _, w := range detail.Opportunity.Warnings {
+		if strings.Contains(w, "shown separately") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("expected BPC modelled warning, got %v", detail.Opportunity.Warnings)
+	}
+	opps, total, err := a.ContractOpportunities(ctx, OpportunityFilter{ContractParams: DefaultContractParams(), Limit: 10})
+	if err != nil || total != 1 || len(opps) != 1 {
+		t.Fatalf("opportunities = %d %+v err %v", total, opps, err)
+	}
+	o := opps[0]
+	if o.ContractID != 777 || o.BPCModelledValue == nil || *o.BPCModelledValue <= 0 ||
+		o.ValueSellWithBPC == nil || o.NetProfitWithBPC == nil || o.MarginPctWithBPC == nil {
+		t.Fatalf("opportunity BPC fields = %+v", o)
+	}
+	if o.NetProfit == nil || *o.NetProfit != *detail.Opportunity.NetProfit {
+		t.Fatalf("opportunity canonical net profit differed: %v vs %v", o.NetProfit, detail.Opportunity.NetProfit)
 	}
 }

@@ -17,12 +17,12 @@ import (
 type Industry struct {
 	DB *Database
 
-	mu          sync.Mutex
-	graph       *IndustryGraph
-	graphAt     time.Time
-	priceCache  map[int]priceCacheEntry
-	globals     map[int]GlobalPrice
-	globalsAt   time.Time
+	mu         sync.Mutex
+	graph      *IndustryGraph
+	graphAt    time.Time
+	priceCache map[int]priceCacheEntry
+	globals    map[int]GlobalPrice
+	globalsAt  time.Time
 }
 
 type priceCacheEntry struct {
@@ -241,12 +241,12 @@ func (ind *Industry) ComputeCost(ctx context.Context, req IndustryCostRequest) (
 // RecipeView is a recipe with resolved display names.
 type RecipeView struct {
 	RecipeRecord
-	BlueprintName string             `json:"blueprint_name"`
-	OutputName    string             `json:"output_name"`
-	Inputs        []RecipeInputView  `json:"inputs,omitempty"`
-	Skills        []RecipeSkillView  `json:"skills,omitempty"`
-	TimeSeconds   int                `json:"time_seconds"`
-	IsBuildable   bool               `json:"is_buildable"`
+	BlueprintName string            `json:"blueprint_name"`
+	OutputName    string            `json:"output_name"`
+	Inputs        []RecipeInputView `json:"inputs,omitempty"`
+	Skills        []RecipeSkillView `json:"skills,omitempty"`
+	TimeSeconds   int               `json:"time_seconds"`
+	IsBuildable   bool              `json:"is_buildable"`
 }
 
 type RecipeInputView struct {
@@ -505,6 +505,7 @@ func (ind *Industry) ComputeOpportunities(ctx context.Context, regionID int, pro
 		if outPrice <= 0 {
 			continue
 		}
+		sellVolume, buyVolume := q.SellVolume, q.BuyVolume
 		res, err := ind.computeCost(IndustryCostRequest{
 			TypeID: productID, Quantity: 1, Mode: "direct", Profile: profileID,
 			RegionID: regionID, LocationID: regionID,
@@ -526,6 +527,7 @@ func (ind *Industry) ComputeOpportunities(ctx context.Context, regionID int, pro
 			MarginPct: res.Market.MarginPct, ROIPct: res.Market.ROIPct, ProfitPerJob: res.Market.ProfitJob,
 			Capital: res.TotalCost, ISKPerHour: res.Market.ISKPerHour, Confidence: res.Confidence,
 			PricedInputs: res.Coverage.PricedInputs, TotalInputs: res.Coverage.TotalInputs,
+			SellVolume: sellVolume, BuyVolume: buyVolume, LiquidityScore: MarketDepthLiquidityScore(sellVolume, buyVolume),
 			ComputedAt: asOf,
 		})
 	}
@@ -544,20 +546,34 @@ func (ind *Industry) ComputeOpportunities(ctx context.Context, regionID int, pro
 	return len(rows), nil
 }
 
+// MarketDepthLiquidityScore maps order-book depth to 0-100 using the
+// formula clamp(100*(0.5*log10(1+sell)/6 + 0.5*log10(1+buy)/6), 0, 100),
+// where 10^6 units of daily depth on a side scores 50 points (log10(1e6)=6).
+func MarketDepthLiquidityScore(sellVolume, buyVolume int64) float64 {
+	if sellVolume < 0 {
+		sellVolume = 0
+	}
+	if buyVolume < 0 {
+		buyVolume = 0
+	}
+	score := 100 * (0.5*math.Log10(1+float64(sellVolume))/6 + 0.5*math.Log10(1+float64(buyVolume))/6)
+	return math.Max(0, math.Min(100, score))
+}
+
 // IndustryHistoryPoint is one day of historical direct/full-chain cost.
 type IndustryHistoryPoint struct {
-	Day           string  `json:"day"`
-	UnitCost      float64 `json:"unit_cost"`
-	TotalCost     float64 `json:"total_cost"`
-	Materials     float64 `json:"materials"`
-	JobFee        float64 `json:"job_fee"`
-	Invention     float64 `json:"invention"`
-	SellP5        float64 `json:"sell_p5"`
-	NetSell       float64 `json:"net_sell"`
-	MarginPct     float64 `json:"margin_pct"`
-	Confidence    float64 `json:"confidence"`
-	PricedInputs  int     `json:"priced_inputs"`
-	TotalInputs   int     `json:"total_inputs"`
+	Day          string  `json:"day"`
+	UnitCost     float64 `json:"unit_cost"`
+	TotalCost    float64 `json:"total_cost"`
+	Materials    float64 `json:"materials"`
+	JobFee       float64 `json:"job_fee"`
+	Invention    float64 `json:"invention"`
+	SellP5       float64 `json:"sell_p5"`
+	NetSell      float64 `json:"net_sell"`
+	MarginPct    float64 `json:"margin_pct"`
+	Confidence   float64 `json:"confidence"`
+	PricedInputs int     `json:"priced_inputs"`
+	TotalInputs  int     `json:"total_inputs"`
 }
 
 type IndustryHistoryResult struct {
@@ -744,34 +760,90 @@ func ptrFloat(n sql.NullFloat64) *float64 {
 
 // IndustrySensitivity shows the effect of a ±20% move in one top input.
 type IndustrySensitivity struct {
-	TypeID        int     `json:"type_id"`
-	TypeName      string  `json:"type_name"`
-	BaseUnitCost  float64 `json:"base_unit_cost"`
-	UpUnitCost    float64 `json:"up_unit_cost"`
-	DownUnitCost  float64 `json:"down_unit_cost"`
-	UpMarginPct   float64 `json:"up_margin_pct"`
-	DownMarginPct float64 `json:"down_margin_pct"`
-	SharePct      float64 `json:"share_pct"`
+	TypeID         int     `json:"type_id"`
+	TypeName       string  `json:"type_name"`
+	BaseUnitCost   float64 `json:"base_unit_cost"`
+	UpUnitCost     float64 `json:"up_unit_cost"`
+	DownUnitCost   float64 `json:"down_unit_cost"`
+	UpMarginPct    float64 `json:"up_margin_pct"`
+	DownMarginPct  float64 `json:"down_margin_pct"`
+	SharePct       float64 `json:"share_pct"`
+	UnitCostAfter  float64 `json:"unit_cost_after"`
+	MarginPctAfter float64 `json:"margin_pct_after"`
 }
 
 // IndustryForecastResult is the response for /industry/forecast.
 type IndustryForecastResult struct {
-	TypeID          int                   `json:"type_id"`
-	TypeName        string                `json:"type_name"`
-	HorizonDays     int                   `json:"horizon_days"`
-	AsOf            string                `json:"as_of"`
-	Profile         IndustryProfile       `json:"profile"`
-	SDEVersion      string                `json:"sde_version"`
-	CurrentUnitCost float64               `json:"current_unit_cost"`
-	ForecastUnitCost float64              `json:"forecast_unit_cost"`
-	PredictedSellP5 float64               `json:"predicted_sell_p5"`
-	PredictedLow    float64               `json:"predicted_low"`
-	PredictedHigh   float64               `json:"predicted_high"`
-	PredictedMarginPct float64            `json:"predicted_margin_pct"`
-	PredictedROIPct float64               `json:"predicted_roi_pct"`
-	Confidence      float64               `json:"confidence"`
-	Sensitivities   []IndustrySensitivity `json:"sensitivities"`
-	Warnings        []string              `json:"warnings,omitempty"`
+	TypeID                int                   `json:"type_id"`
+	TypeName              string                `json:"type_name"`
+	HorizonDays           int                   `json:"horizon_days"`
+	AsOf                  string                `json:"as_of"`
+	Profile               IndustryProfile       `json:"profile"`
+	SDEVersion            string                `json:"sde_version"`
+	CurrentUnitCost       float64               `json:"current_unit_cost"`
+	ForecastUnitCost      float64               `json:"forecast_unit_cost"`
+	CostLow80             float64               `json:"cost_low_80"`
+	CostHigh80            float64               `json:"cost_high_80"`
+	CostLow95             float64               `json:"cost_low_95"`
+	CostHigh95            float64               `json:"cost_high_95"`
+	PredictedSellP5       float64               `json:"predicted_sell_p5"`
+	PredictedLow          float64               `json:"predicted_low"`
+	PredictedHigh         float64               `json:"predicted_high"`
+	PredictedProfitPerJob float64               `json:"predicted_profit_per_job"`
+	PredictedMarginPct    float64               `json:"predicted_margin_pct"`
+	PredictedROIPct       float64               `json:"predicted_roi_pct"`
+	InputsWithForecast    int                   `json:"inputs_with_forecast"`
+	InputsTotal           int                   `json:"inputs_total"`
+	Method                string                `json:"method"`
+	Confidence            float64               `json:"confidence"`
+	Sensitivities         []IndustrySensitivity `json:"sensitivities"`
+	Warnings              []string              `json:"warnings,omitempty"`
+}
+
+// forecastInputTypes collects distinct non-skill/non-decryptor input types
+// reachable from root (excluding root itself), including invention materials.
+func forecastInputTypes(g *IndustryGraph, root int) []int {
+	if g == nil || root <= 0 {
+		return nil
+	}
+	seen := map[int]bool{root: true}
+	inSet := map[int]bool{}
+	queue := []int{root}
+	for len(queue) > 0 && len(seen) < 2000 {
+		id := queue[0]
+		queue = queue[1:]
+		var recipes []RecipeRecord
+		if r, ok := g.primaryRecipe(id, ""); ok {
+			recipes = append(recipes, r)
+			if inv, ok := g.InventionByBlueprint[r.BlueprintTypeID]; ok {
+				recipes = append(recipes, inv)
+			}
+		}
+		for _, r := range recipes {
+			for _, in := range r.Inputs {
+				if in.ConsumptionClass == "decryptor" || in.ConsumptionClass == "skill" {
+					continue
+				}
+				tid := in.MaterialTypeID
+				if tid <= 0 {
+					continue
+				}
+				if tid != root && !inSet[tid] {
+					inSet[tid] = true
+				}
+				if !seen[tid] {
+					seen[tid] = true
+					queue = append(queue, tid)
+				}
+			}
+		}
+	}
+	out := make([]int, 0, len(inSet))
+	for id := range inSet {
+		out = append(out, id)
+	}
+	sort.Ints(out)
+	return out
 }
 
 // Forecast combines current cost with stored 30-day predictions for the
@@ -808,15 +880,90 @@ func (ind *Industry) Forecast(ctx context.Context, req IndustryCostRequest, hori
 	} else {
 		warnings = append(warnings, "no stored price forecast for the output; current price is used")
 	}
+	// Input predictions for reachable recipe inputs in the profile region.
+	inputTypes := forecastInputTypes(g, base.TypeID)
+	inputPreds, _ := ind.DB.PredictionsForTypes(ctx, base.RegionID, inputTypes)
+	mid, low80, high80, low95, high95 := map[int]ForecastPrice{}, map[int]ForecastPrice{}, map[int]ForecastPrice{}, map[int]ForecastPrice{}, map[int]ForecastPrice{}
+	inputsWithForecast := 0
+	for _, tid := range inputTypes {
+		p := inputPreds[tid]
+		if p == nil || p.PredictedSellP5 <= 0 {
+			continue
+		}
+		inputsWithForecast++
+		mk := func(v float64) ForecastPrice {
+			if v <= 0 {
+				v = p.PredictedSellP5
+			}
+			return ForecastPrice{
+				PredictedSellP5: v, Low80: p.Low80, High80: p.High80, Low95: p.Low95, High95: p.High95,
+			}
+		}
+		mid[tid] = mk(p.PredictedSellP5)
+		low80[tid] = mk(p.Low80)
+		high80[tid] = mk(p.High80)
+		low95[tid] = mk(p.Low95)
+		high95[tid] = mk(p.High95)
+	}
+	forecastCost := base.UnitCost
+	forecastTotalCost := base.TotalCost
+	costLow80, costHigh80, costLow95, costHigh95 := base.UnitCost, base.UnitCost, base.UnitCost, base.UnitCost
+	method := "current_cost"
+	if inputsWithForecast > 0 {
+		method = "predicted_inputs_mid"
+		evalBand := func(fp map[int]ForecastPrice) (*IndustryCostResult, bool) {
+			if len(fp) == 0 {
+				return nil, false
+			}
+			reqCopy := req
+			reqCopy.ForecastPrices = fp
+			res, err := ind.ComputeCost(ctx, reqCopy)
+			if err != nil || res == nil {
+				return nil, false
+			}
+			return res, true
+		}
+		if res, ok := evalBand(mid); ok {
+			forecastCost = res.UnitCost
+			forecastTotalCost = res.TotalCost
+		}
+		if res, ok := evalBand(low80); ok {
+			costLow80 = res.UnitCost
+		} else {
+			costLow80 = forecastCost
+		}
+		if res, ok := evalBand(high80); ok {
+			costHigh80 = res.UnitCost
+		} else {
+			costHigh80 = forecastCost
+		}
+		if res, ok := evalBand(low95); ok {
+			costLow95 = res.UnitCost
+		} else {
+			costLow95 = forecastCost
+		}
+		if res, ok := evalBand(high95); ok {
+			costHigh95 = res.UnitCost
+		} else {
+			costHigh95 = forecastCost
+		}
+		if inputsWithForecast < len(inputTypes) {
+			warnings = append(warnings, fmt.Sprintf("stored input price forecasts cover %d of %d reachable input types; other inputs use current prices", inputsWithForecast, len(inputTypes)))
+		}
+	} else {
+		warnings = append(warnings, "no stored price forecasts for recipe inputs; current unit cost is used")
+	}
 	prof := base.Profile
 	netSell := predSell * (1 - (prof.SalesTax+prof.BrokerFee)/100)
+	producedQty := float64(max(base.ProducedQuantity, 1))
+	predProfitJob := (netSell - forecastCost) * producedQty
 	pm := 0.0
 	if netSell > 0 {
-		pm = (netSell - base.UnitCost) / netSell * 100
+		pm = (netSell - forecastCost) / netSell * 100
 	}
 	roi := 0.0
-	if base.UnitCost > 0 {
-		roi = (netSell - base.UnitCost) * float64(base.ProducedQuantity) / base.TotalCost * 100
+	if forecastTotalCost > 0 {
+		roi = predProfitJob / forecastTotalCost * 100
 	}
 	// Sensitivities: top direct inputs by share, ±20% price.
 	root := base.CostTree
@@ -827,7 +974,7 @@ func (ind *Industry) Forecast(ctx context.Context, req IndustryCostRequest, hori
 	sort.Slice(direct, func(i, j int) bool { return direct[i].TotalCost > direct[j].TotalCost })
 	maxItems := min(5, len(direct))
 	sens := make([]IndustrySensitivity, 0, maxItems)
-	produced := float64(max(base.ProducedQuantity, 1))
+	produced := producedQty
 	for _, n := range direct[:maxItems] {
 		// Unit cost impact of a ±20% move in this input, holding others fixed.
 		delta := n.UnitCost * 0.2 * n.Quantity / produced
@@ -844,19 +991,21 @@ func (ind *Industry) Forecast(ctx context.Context, req IndustryCostRequest, hori
 		sens = append(sens, IndustrySensitivity{
 			TypeID: n.TypeID, TypeName: n.TypeName, BaseUnitCost: base.UnitCost,
 			UpUnitCost: up, DownUnitCost: down, UpMarginPct: upMargin, DownMarginPct: downMargin,
-			SharePct: n.SharePct,
+			SharePct: n.SharePct, UnitCostAfter: up, MarginPctAfter: upMargin,
 		})
 	}
-	_ = g
 	if len(warnings) == 0 {
 		warnings = nil
 	}
 	return &IndustryForecastResult{
 		TypeID: base.TypeID, TypeName: base.TypeName, HorizonDays: horizon, AsOf: base.AsOf,
 		Profile: base.Profile, SDEVersion: base.SDEVersion, CurrentUnitCost: base.UnitCost,
-		ForecastUnitCost: base.UnitCost, PredictedSellP5: predSell, PredictedLow: low, PredictedHigh: high,
-		PredictedMarginPct: pm, PredictedROIPct: roi, Confidence: confidence,
-		Sensitivities: sens, Warnings: warnings,
+		ForecastUnitCost: forecastCost, CostLow80: costLow80, CostHigh80: costHigh80,
+		CostLow95: costLow95, CostHigh95: costHigh95,
+		PredictedSellP5: predSell, PredictedLow: low, PredictedHigh: high,
+		PredictedProfitPerJob: predProfitJob, PredictedMarginPct: pm, PredictedROIPct: roi,
+		InputsWithForecast: inputsWithForecast, InputsTotal: len(inputTypes), Method: method,
+		Confidence: confidence, Sensitivities: sens, Warnings: warnings,
 	}, nil
 }
 
@@ -901,61 +1050,71 @@ func (d *Database) PredictionsForTypes(ctx context.Context, regionID int, typeID
 
 // PredictionRow is a stored 30-day price forecast used by industry forecast.
 type PredictionRow struct {
-	TypeID           int     `json:"type_id"`
-	RegionID         int     `json:"region_id"`
-	AsOf             string  `json:"as_of"`
-	Method           string  `json:"method"`
-	PredictedSellP5  float64 `json:"predicted_sell_p5"`
-	PredictedBuyMax  float64 `json:"predicted_buy_max"`
-	PredictedAvg     float64 `json:"predicted_avg"`
-	PredictedVolume  float64 `json:"predicted_volume"`
-	Low80            float64 `json:"low_80"`
-	High80           float64 `json:"high_80"`
-	Low95            float64 `json:"low_95"`
-	High95           float64 `json:"high_95"`
-	Confidence       float64 `json:"confidence"`
-	HistoryDays      int     `json:"history_days"`
-	ComputedAt       string  `json:"computed_at"`
+	TypeID          int     `json:"type_id"`
+	RegionID        int     `json:"region_id"`
+	AsOf            string  `json:"as_of"`
+	Method          string  `json:"method"`
+	PredictedSellP5 float64 `json:"predicted_sell_p5"`
+	PredictedBuyMax float64 `json:"predicted_buy_max"`
+	PredictedAvg    float64 `json:"predicted_avg"`
+	PredictedVolume float64 `json:"predicted_volume"`
+	Low80           float64 `json:"low_80"`
+	High80          float64 `json:"high_80"`
+	Low95           float64 `json:"low_95"`
+	High95          float64 `json:"high_95"`
+	Confidence      float64 `json:"confidence"`
+	HistoryDays     int     `json:"history_days"`
+	ComputedAt      string  `json:"computed_at"`
 }
 
 // IndustryPlanRequest is the POST body for /industry/plan.
 type IndustryPlanRequest struct {
 	IndustryCostRequest
-	DeadlineDays int     `json:"deadline_days"`
-	BudgetISK    float64 `json:"budget_isk"`
+	DeadlineDays    int     `json:"deadline_days"`
+	BudgetISK       float64 `json:"budget_isk"`
+	CargoM3         float64 `json:"cargo_m3"`
+	FreightISKPerM3 float64 `json:"freight_isk_per_m3"`
 }
 
 type IndustryShoppingItem struct {
-	TypeID      int     `json:"type_id"`
-	TypeName    string  `json:"type_name"`
-	Quantity    float64 `json:"quantity"`
-	UnitPrice   float64 `json:"unit_price"`
-	TotalCost   float64 `json:"total_cost"`
-	Priced      bool    `json:"priced"`
-	Thin        bool    `json:"thin,omitempty"`
-	Fallback    string  `json:"fallback,omitempty"`
+	TypeID         int     `json:"type_id"`
+	TypeName       string  `json:"type_name"`
+	Quantity       float64 `json:"quantity"`
+	UnitPrice      float64 `json:"unit_price"`
+	TotalCost      float64 `json:"total_cost"`
+	Priced         bool    `json:"priced"`
+	Thin           bool    `json:"thin,omitempty"`
+	Fallback       string  `json:"fallback,omitempty"`
+	PackagedVolume float64 `json:"packaged_volume"`
+	VolumeM3       float64 `json:"volume_m3"`
 }
 
 type IndustryPlanResult struct {
-	TypeID          int                    `json:"type_id"`
-	TypeName        string                 `json:"type_name"`
-	OutputQuantity  int                    `json:"output_quantity"`
-	Runs            int                    `json:"runs"`
-	Jobs            int                    `json:"jobs"`
-	JobTimeSeconds  float64                `json:"job_time_seconds"`
-	TotalCost       float64                `json:"total_cost"`
-	UnitCost        float64                `json:"unit_cost"`
-	ExpectedRevenue float64                `json:"expected_revenue"`
-	ExpectedProfit  float64                `json:"expected_profit"`
-	MarginPct       float64                `json:"margin_pct"`
-	ROIPct          float64                `json:"roi_pct"`
-	BudgetOK        bool                   `json:"budget_ok"`
-	DeadlineOK      bool                   `json:"deadline_ok"`
-	Profile         IndustryProfile        `json:"profile"`
-	ShoppingList    []IndustryShoppingItem `json:"shopping_list"`
-	Warnings        []string               `json:"warnings"`
-	SDEVersion      string                 `json:"sde_version"`
-	Summary         *IndustryCostResult    `json:"summary,omitempty"`
+	TypeID              int                    `json:"type_id"`
+	TypeName            string                 `json:"type_name"`
+	OutputQuantity      int                    `json:"output_quantity"`
+	Runs                int                    `json:"runs"`
+	Jobs                int                    `json:"jobs"`
+	JobTimeSeconds      float64                `json:"job_time_seconds"`
+	TotalCost           float64                `json:"total_cost"`
+	UnitCost            float64                `json:"unit_cost"`
+	ExpectedRevenue     float64                `json:"expected_revenue"`
+	ExpectedProfit      float64                `json:"expected_profit"`
+	MarginPct           float64                `json:"margin_pct"`
+	ROIPct              float64                `json:"roi_pct"`
+	BudgetOK            bool                   `json:"budget_ok"`
+	DeadlineOK          bool                   `json:"deadline_ok"`
+	Profile             IndustryProfile        `json:"profile"`
+	ShoppingList        []IndustryShoppingItem `json:"shopping_list"`
+	ShoppingVolumeM3    float64                `json:"shopping_volume_m3"`
+	TotalVolumeM3       float64                `json:"total_volume_m3"`
+	Trips               int                    `json:"trips"`
+	CargoM3             float64                `json:"cargo_m3"`
+	FreightISKPerM3     float64                `json:"freight_isk_per_m3"`
+	EstimatedFreightISK float64                `json:"estimated_freight_isk"`
+	Warnings            []string               `json:"warnings"`
+	SDEVersion          string                 `json:"sde_version"`
+	Summary             *IndustryCostResult    `json:"summary,omitempty"`
 }
 
 // Plan builds a production shopping list, job count and risk notes.
@@ -965,6 +1124,16 @@ func (ind *Industry) Plan(ctx context.Context, req IndustryPlanRequest) (*Indust
 	}
 	if req.Mode == "" {
 		req.Mode = "direct"
+	}
+	cargo := req.CargoM3
+	if cargo == 0 {
+		cargo = 60000
+	}
+	if cargo < 1 || cargo > 2_000_000 {
+		return nil, fmt.Errorf("%w: cargo_m3 must be between 1 and 2,000,000", ErrInvalidInput)
+	}
+	if req.FreightISKPerM3 < 0 {
+		return nil, fmt.Errorf("%w: freight_isk_per_m3 must be non-negative", ErrInvalidInput)
 	}
 	cost, err := ind.ComputeCost(ctx, req.IndustryCostRequest)
 	if err != nil {
@@ -1011,10 +1180,24 @@ func (ind *Industry) Plan(ctx context.Context, req IndustryPlanRequest) (*Indust
 		}
 	}
 	list := make([]IndustryShoppingItem, 0, len(agg))
+	shoppingVolume := 0.0
 	for _, it := range agg {
+		it.PackagedVolume = SDEPackagedVolume(g.Types, it.TypeID)
+		it.VolumeM3 = it.PackagedVolume * it.Quantity
+		shoppingVolume += it.VolumeM3
 		list = append(list, *it)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].TotalCost > list[j].TotalCost })
+	outputVolume := SDEPackagedVolume(g.Types, cost.TypeID) * float64(cost.ProducedQuantity)
+	totalVolume := shoppingVolume + outputVolume
+	trips := 0
+	if shoppingVolume > 0 {
+		trips = int(math.Ceil(shoppingVolume / cargo))
+		if trips < 1 {
+			trips = 1
+		}
+	}
+	freight := shoppingVolume * req.FreightISKPerM3
 	warnings := append([]string(nil), cost.Warnings...)
 	revenue := cost.Market.NetSell * float64(cost.ProducedQuantity)
 	budgetOK := req.BudgetISK <= 0 || cost.TotalCost <= req.BudgetISK
@@ -1035,37 +1218,632 @@ func (ind *Industry) Plan(ctx context.Context, req IndustryPlanRequest) (*Indust
 		UnitCost: cost.UnitCost, ExpectedRevenue: revenue,
 		ExpectedProfit: revenue - cost.TotalCost, MarginPct: cost.Market.MarginPct, ROIPct: cost.Market.ROIPct,
 		BudgetOK: budgetOK, DeadlineOK: deadlineOK, Profile: cost.Profile, ShoppingList: list,
+		ShoppingVolumeM3: shoppingVolume, TotalVolumeM3: totalVolume, Trips: trips, CargoM3: cargo,
+		FreightISKPerM3: req.FreightISKPerM3, EstimatedFreightISK: freight,
 		Warnings: warnings, SDEVersion: cost.SDEVersion, Summary: cost,
 	}, nil
 }
 
+// SourcingRequest asks for regional material sourcing and build-location
+// comparison for one product.
+type SourcingRequest struct {
+	TypeID          int                `json:"type_id"`
+	RegionID        int                `json:"region_id"`
+	Profile         string             `json:"profile"`
+	Mode            string             `json:"mode"`
+	Quantity        int                `json:"quantity"`
+	Runs            int                `json:"runs"`
+	Overrides       *IndustryOverrides `json:"overrides,omitempty"`
+	PriceBasis      string             `json:"price_basis,omitempty"`
+	FreightISKPerM3 float64            `json:"freight_isk_per_m3"`
+	CargoM3         float64            `json:"cargo_m3"`
+	Limit           int                `json:"limit"`
+	// FreightSet distinguishes an explicit freight=0 from an omitted default.
+	FreightSet bool `json:"-"`
+}
+
+type SourcingLogistics struct {
+	ShoppingVolumeM3    float64 `json:"shopping_volume_m3"`
+	TotalVolumeM3       float64 `json:"total_volume_m3"`
+	Trips               int     `json:"trips"`
+	CargoM3             float64 `json:"cargo_m3"`
+	FreightISKPerM3     float64 `json:"freight_isk_per_m3"`
+	EstimatedFreightISK float64 `json:"estimated_freight_isk"`
+}
+
+type SourcingInput struct {
+	MaterialTypeID    int     `json:"material_type_id"`
+	Name              string  `json:"name"`
+	BaseQuantity      float64 `json:"base_quantity"`
+	AdjustedQuantity  float64 `json:"adjusted_quantity"`
+	PackagedVolume    float64 `json:"packaged_volume"`
+	VolumeM3          float64 `json:"volume_m3"`
+	LocalUnitPrice    float64 `json:"local_unit_price"`
+	LocalSource       string  `json:"local_source"`
+	LocalCost         float64 `json:"local_cost"`
+	BestRegionID      int     `json:"best_region_id"`
+	BestRegionName    string  `json:"best_region_name"`
+	BestUnitPrice     float64 `json:"best_unit_price"`
+	BestSource        string  `json:"best_source"`
+	FreightEstimate   float64 `json:"freight_estimate"`
+	FreightPerUnit    float64 `json:"freight_per_unit"`
+	FreightTotal      float64 `json:"freight_total"`
+	LandedUnitCost    float64 `json:"landed_unit_cost"`
+	LandedTotal       float64 `json:"landed_total"`
+	SavingTotal       float64 `json:"saving_total"`
+	RecommendedSource string  `json:"recommended_source"`
+	SellVolume        int64   `json:"sell_volume"`
+	BuyVolume         int64   `json:"buy_volume"`
+	Confidence        float64 `json:"confidence"`
+}
+
+type SourcingCoverage struct {
+	PricedInputs int `json:"priced_inputs"`
+	TotalInputs  int `json:"total_inputs"`
+}
+
+type SourcingBuildLocation struct {
+	SystemID         int              `json:"system_id"`
+	SystemName       string           `json:"system_name"`
+	RegionID         int              `json:"region_id"`
+	RegionName       string           `json:"region_name"`
+	Security         float64          `json:"security"`
+	SecurityBand     string           `json:"security_band"`
+	SCIManufacturing float64          `json:"sci_manufacturing"`
+	Structure        string           `json:"structure"`
+	UnitCost         float64          `json:"unit_cost"`
+	MaterialsUnit    float64          `json:"materials_unit"`
+	JobFeeUnit       float64          `json:"job_fee_unit"`
+	InventionUnit    float64          `json:"invention_unit"`
+	SellP5           float64          `json:"sell_p5"`
+	NetSell          float64          `json:"net_sell"`
+	MarginPct        float64          `json:"margin_pct"`
+	ROIPct           float64          `json:"roi_pct"`
+	ProfitPerJob     float64          `json:"profit_per_job"`
+	Confidence       float64          `json:"confidence"`
+	Coverage         SourcingCoverage `json:"coverage"`
+	Warnings         []string         `json:"warnings"`
+}
+
+type SourcingResult struct {
+	TypeID             int                     `json:"type_id"`
+	TypeName           string                  `json:"type_name"`
+	RegionID           int                     `json:"region_id"`
+	RegionName         string                  `json:"region_name"`
+	Profile            IndustryProfile         `json:"profile"`
+	Mode               string                  `json:"mode"`
+	Quantity           int                     `json:"quantity"`
+	Runs               int                     `json:"runs"`
+	AsOf               string                  `json:"as_of"`
+	UnitCost           float64                 `json:"unit_cost"`
+	SellP5             float64                 `json:"sell_p5"`
+	NetSell            float64                 `json:"net_sell"`
+	MarginPct          float64                 `json:"margin_pct"`
+	ROIPct             float64                 `json:"roi_pct"`
+	ProfitPerJob       float64                 `json:"profit_per_job"`
+	EstimatedLogistics SourcingLogistics       `json:"estimated_logistics"`
+	InputSourcing      []SourcingInput         `json:"input_sourcing"`
+	BuildLocations     []SourcingBuildLocation `json:"build_locations"`
+	Warnings           []string                `json:"warnings"`
+}
+
+var sourcingMajorRegions = []struct {
+	ID   int
+	Name string
+}{
+	{10000002, "The Forge"},
+	{10000043, "Domain"},
+	{10000032, "Sinq Laison"},
+	{10000030, "Heimatar"},
+	{10000042, "Metropolis"},
+}
+
+func (ind *Industry) regionDisplayName(ctx context.Context, regionID int) string {
+	var name string
+	if err := ind.DB.queryRow(ctx, `SELECT name FROM regions WHERE region_id=?`, regionID).Scan(&name); err == nil && name != "" {
+		return name
+	}
+	for _, r := range sourcingMajorRegions {
+		if r.ID == regionID {
+			return r.Name
+		}
+	}
+	return fmt.Sprintf("Region %d", regionID)
+}
+
+func sourcingQuoteSource(q PriceQuote, basis string) string {
+	if q.Fallback != "" {
+		return q.Fallback
+	}
+	if basis != "" {
+		return basis
+	}
+	return "sell_p5"
+}
+
+// Sourcing compares local input prices with major market regions and evaluates
+// candidate manufacturing systems by system cost index.
+func (ind *Industry) Sourcing(ctx context.Context, req SourcingRequest) (*SourcingResult, error) {
+	if req.TypeID <= 0 {
+		return nil, fmt.Errorf("%w: type_id is required", ErrInvalidInput)
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "optimal"
+	}
+	switch mode {
+	case "direct", "full_chain", "optimal":
+	default:
+		return nil, fmt.Errorf("%w: mode must be direct, full_chain or optimal", ErrInvalidInput)
+	}
+	if req.RegionID < 0 {
+		return nil, fmt.Errorf("%w: region must be positive", ErrInvalidInput)
+	}
+	regionID := req.RegionID
+	if regionID == 0 {
+		regionID = ReferenceRegion
+	}
+	if req.Quantity < 0 || req.Quantity > 100000 {
+		return nil, fmt.Errorf("%w: quantity must be between 1 and 100000", ErrInvalidInput)
+	}
+	qtyIn := req.Quantity
+	if qtyIn == 0 {
+		qtyIn = 1
+	}
+	if req.Runs < 0 || req.Runs > 100000 {
+		return nil, fmt.Errorf("%w: runs must be between 1 and 100000", ErrInvalidInput)
+	}
+	freight := req.FreightISKPerM3
+	if !req.FreightSet && freight == 0 {
+		freight = 1000
+	}
+	if freight < 0 {
+		return nil, fmt.Errorf("%w: freight must be non-negative", ErrInvalidInput)
+	}
+	cargo := req.CargoM3
+	if cargo == 0 {
+		cargo = 60000
+	}
+	if cargo < 1 || cargo > 2_000_000 {
+		return nil, fmt.Errorf("%w: cargo_m3 must be between 1 and 2000000", ErrInvalidInput)
+	}
+	limit := req.Limit
+	if limit == 0 {
+		limit = 8
+	}
+	if limit < 1 || limit > 15 {
+		return nil, fmt.Errorf("%w: limit must be between 1 and 15", ErrInvalidInput)
+	}
+	g, err := ind.Graph(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil || g.Import == nil || len(g.PrimaryByOutput) == 0 {
+		return nil, fmt.Errorf("%w: static data not imported yet; no build recipe for type %d", ErrInvalidInput, req.TypeID)
+	}
+	// Build the effective profile from overrides plus request location/basis.
+	var ov IndustryOverrides
+	if req.Overrides != nil {
+		ov = *req.Overrides
+	}
+	reg := regionID
+	ov.RegionID = &reg
+	ov.LocationID = &reg
+	if strings.TrimSpace(req.PriceBasis) != "" {
+		pb := strings.ToLower(strings.TrimSpace(req.PriceBasis))
+		ov.PriceBasis = &pb
+	}
+	profileID := req.Profile
+	if strings.TrimSpace(profileID) == "" {
+		profileID = "npc-max"
+	}
+	profile, err := ResolveIndustryProfile(profileID, &ov)
+	if err != nil {
+		return nil, err
+	}
+	profile.RegionID, profile.LocationID = regionID, regionID
+
+	typeID := req.TypeID
+	recipe, ok := g.primaryRecipe(typeID, "")
+	if !ok || recipe.OutputTypeID == 0 {
+		for _, r := range g.ByBlueprint[typeID] {
+			if (r.Activity == "manufacturing" || r.Activity == "reaction") && r.OutputTypeID > 0 {
+				recipe, typeID, ok = r, r.OutputTypeID, true
+				break
+			}
+		}
+	}
+	if !ok || recipe.OutputTypeID == 0 {
+		return nil, fmt.Errorf("%w: no build recipe for type %d", ErrInvalidInput, req.TypeID)
+	}
+	productID := typeID
+	outQty := max(recipe.OutputQuantity, 1)
+	effectiveQty := qtyIn
+	if req.Runs > 0 {
+		effectiveQty = outQty * req.Runs
+	}
+	costReq := IndustryCostRequest{
+		TypeID: productID, Quantity: effectiveQty, Mode: mode, Profile: profile.ID,
+		Overrides: &ov, RegionID: regionID, LocationID: regionID, PriceBasis: profile.PriceBasis,
+	}
+	primary, err := ind.ComputeCost(ctx, costReq)
+	if err != nil {
+		return nil, err
+	}
+	regionName := ind.regionDisplayName(ctx, regionID)
+	out := &SourcingResult{
+		TypeID: productID, TypeName: g.typeName(productID), RegionID: regionID, RegionName: regionName,
+		Profile: profile, Mode: mode, Quantity: primary.Quantity, Runs: primary.Runs, AsOf: primary.AsOf,
+		UnitCost: primary.UnitCost, SellP5: primary.Market.SellP5, NetSell: primary.Market.NetSell,
+		MarginPct: primary.Market.MarginPct, ROIPct: primary.Market.ROIPct, ProfitPerJob: primary.Market.ProfitJob,
+		InputSourcing: []SourcingInput{}, BuildLocations: []SourcingBuildLocation{}, Warnings: []string{},
+	}
+	// ---- Build-location comparison -------------------------------------
+	type systemRow struct {
+		SystemID, RegionID     int
+		SystemName, RegionName string
+		Security               float64
+		SecurityBand           string
+		SCI                    float64
+	}
+	fetchSystems := func(q string, args ...any) ([]systemRow, error) {
+		rows, err := ind.DB.query(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var list []systemRow
+		for rows.Next() {
+			var s systemRow
+			if err := rows.Scan(&s.SystemID, &s.SystemName, &s.RegionID, &s.RegionName, &s.Security, &s.SecurityBand, &s.SCI); err != nil {
+				return nil, err
+			}
+			if s.RegionName == "" {
+				s.RegionName = fmt.Sprintf("Region %d", s.RegionID)
+			}
+			list = append(list, s)
+		}
+		return list, rows.Err()
+	}
+	const sysQuery = `SELECT s.system_id, s.name, s.region_id, COALESCE(r.name,''), s.security, COALESCE(s.security_band,''), i.cost_index
+		FROM industry_system_index i JOIN solar_systems s ON s.system_id=i.system_id
+		LEFT JOIN regions r ON r.region_id=s.region_id
+		WHERE i.activity='manufacturing'`
+	// Build-location candidates: always include the best manufacturing system
+	// in the requested region and in each major market region (where output
+	// prices are deep), then fill any remaining slots with the globally lowest
+	// cost-index systems. This avoids returning a list of only low-SCI,
+	// low-liquidity systems from one niche region.
+	candidates := []systemRow{}
+	seenSys := map[int]bool{}
+	addSystems := func(list []systemRow) {
+		for _, s := range list {
+			if seenSys[s.SystemID] || len(candidates) >= limit {
+				continue
+			}
+			seenSys[s.SystemID] = true
+			candidates = append(candidates, s)
+		}
+	}
+	priorityRegions := []int{regionID}
+	seenRegion := map[int]bool{regionID: true}
+	for _, r := range sourcingMajorRegions {
+		if !seenRegion[r.ID] {
+			seenRegion[r.ID] = true
+			priorityRegions = append(priorityRegions, r.ID)
+		}
+	}
+	var qerr error
+	const highSecClause = ` AND (s.security >= 0.5 OR LOWER(COALESCE(s.security_band,'')) IN ('high','high sec'))`
+	regionHighQuery := sysQuery + ` AND s.region_id=?` + highSecClause + ` ORDER BY i.cost_index ASC, s.security DESC, s.system_id ASC LIMIT 1`
+	regionAnyQuery := sysQuery + ` AND s.region_id=? ORDER BY i.cost_index ASC, s.security DESC, s.system_id ASC LIMIT 1`
+	for _, rid := range priorityRegions {
+		if len(candidates) >= limit {
+			break
+		}
+		list, err := fetchSystems(regionHighQuery, rid)
+		if err != nil {
+			if qerr == nil {
+				qerr = err
+			}
+		}
+		if len(list) == 0 {
+			list, err = fetchSystems(regionAnyQuery, rid)
+			if err != nil && qerr == nil {
+				qerr = err
+			}
+		}
+		addSystems(list)
+	}
+	if len(candidates) < limit {
+		list, err := fetchSystems(sysQuery+highSecClause+` ORDER BY i.cost_index ASC, s.security DESC, s.system_id ASC LIMIT ?`, limit)
+		if err != nil {
+			if qerr == nil {
+				qerr = err
+			}
+		}
+		if len(list) == 0 {
+			if list, err = fetchSystems(sysQuery+` ORDER BY i.cost_index ASC, s.security DESC, s.system_id ASC LIMIT ?`, limit); err != nil && qerr == nil {
+				qerr = err
+			}
+		}
+		addSystems(list)
+	}
+	if qerr != nil && len(candidates) == 0 {
+		return nil, qerr
+	}
+	if len(candidates) == 0 {
+		out.Warnings = append(out.Warnings, "no manufacturing system cost index data available; build locations could not be evaluated")
+	}
+	globals, err := ind.GlobalPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range candidates {
+		cp := profile
+		cp.SystemID = s.SystemID
+		cp.RegionID = s.RegionID
+		cp.LocationID = s.RegionID
+		prices, err := ind.LivePrices(ctx, cp.LocationID)
+		if err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("build location %s skipped: %v", s.SystemName, err))
+			continue
+		}
+		sci, err := ind.systemSCI(ctx, cp.SystemID)
+		if err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("build location %s skipped: %v", s.SystemName, err))
+			continue
+		}
+		candReq := IndustryCostRequest{TypeID: productID, Quantity: effectiveQty, Mode: mode, ResolvedProfile: &cp}
+		res, err := ind.computeCost(candReq, g, prices, globals, sci, ind.LatestSnapshotDay(ctx, cp.LocationID))
+		if err != nil || res == nil {
+			if err != nil {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("build location %s could not be evaluated: %v", s.SystemName, err))
+			}
+			continue
+		}
+		warns := res.Warnings
+		if warns == nil {
+			warns = []string{}
+		}
+		out.BuildLocations = append(out.BuildLocations, SourcingBuildLocation{
+			SystemID: s.SystemID, SystemName: s.SystemName, RegionID: s.RegionID, RegionName: s.RegionName,
+			Security: s.Security, SecurityBand: s.SecurityBand, SCIManufacturing: s.SCI, Structure: cp.Structure,
+			UnitCost: res.UnitCost, MaterialsUnit: res.Breakdown.Materials, JobFeeUnit: res.Breakdown.JobFeeUnit,
+			InventionUnit: res.Breakdown.InventionUnit, SellP5: res.Market.SellP5, NetSell: res.Market.NetSell,
+			MarginPct: res.Market.MarginPct, ROIPct: res.Market.ROIPct, ProfitPerJob: res.Market.ProfitJob,
+			Confidence: res.Confidence,
+			Coverage:   SourcingCoverage{PricedInputs: res.Coverage.PricedInputs, TotalInputs: res.Coverage.TotalInputs},
+			Warnings:   warns,
+		})
+	}
+	sort.SliceStable(out.BuildLocations, func(i, j int) bool {
+		a, b := out.BuildLocations[i], out.BuildLocations[j]
+		if a.MarginPct != b.MarginPct {
+			return a.MarginPct > b.MarginPct
+		}
+		if a.UnitCost != b.UnitCost {
+			return a.UnitCost < b.UnitCost
+		}
+		return a.SystemID < b.SystemID
+	})
+
+	// ---- Input sourcing ------------------------------------------------
+	localPrices, err := ind.LivePrices(ctx, profile.LocationID)
+	if err != nil {
+		return nil, err
+	}
+	sci, err := ind.systemSCI(ctx, profile.SystemID)
+	if err != nil {
+		return nil, err
+	}
+	localEng := newCostEngine(g, profile, "direct", localPrices, globals, sci)
+	effME := profile.ME
+	if recipe.Activity == "reaction" {
+		effME = 0
+	}
+	runs := max(primary.Runs, 1)
+	// Comparison regions: major hubs plus the requested region, deduplicated.
+	compRegions := make([]struct {
+		ID   int
+		Name string
+	}, 0, len(sourcingMajorRegions)+1)
+	addedRegion := map[int]bool{}
+	for _, r := range sourcingMajorRegions {
+		if !addedRegion[r.ID] {
+			addedRegion[r.ID] = true
+			compRegions = append(compRegions, struct {
+				ID   int
+				Name string
+			}{r.ID, r.Name})
+		}
+	}
+	if !addedRegion[regionID] {
+		compRegions = append(compRegions, struct {
+			ID   int
+			Name string
+		}{regionID, regionName})
+	}
+	regionPrices := map[int]map[int]PriceQuote{regionID: localPrices}
+	for _, cr := range compRegions {
+		if _, ok := regionPrices[cr.ID]; ok {
+			continue
+		}
+		prices, err := ind.LivePrices(ctx, cr.ID)
+		if err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("could not load prices for region %d (%s): %v", cr.ID, cr.Name, err))
+			continue
+		}
+		regionPrices[cr.ID] = prices
+	}
+	inputs := make([]RecipeInputRecord, 0, len(recipe.Inputs))
+	for _, in := range recipe.Inputs {
+		if in.ConsumptionClass == "decryptor" || in.ConsumptionClass == "skill" {
+			continue
+		}
+		inputs = append(inputs, in)
+	}
+	sort.Slice(inputs, func(i, j int) bool { return inputs[i].MaterialTypeID < inputs[j].MaterialTypeID })
+	shoppingVolume := 0.0
+	for _, in := range inputs {
+		adjQty := AdjustedMEQuantity(in.BaseQuantity, runs, effME, profile.StructureMatBonus, profile.RigMatBonus)
+		if adjQty <= 0 {
+			continue
+		}
+		name := g.typeName(in.MaterialTypeID)
+		packVol := SDEPackagedVolume(g.Types, in.MaterialTypeID)
+		volume := packVol * adjQty
+		shoppingVolume += volume
+		qLocal := localEng.quote(in.MaterialTypeID)
+		localPrice := 0.0
+		if qLocal.Available && qLocal.Price > 0 {
+			localPrice = qLocal.Price
+		}
+		localSource := ""
+		if localPrice > 0 {
+			localSource = sourcingQuoteSource(qLocal, profile.PriceBasis)
+		}
+		row := SourcingInput{
+			MaterialTypeID: in.MaterialTypeID, Name: name, BaseQuantity: in.BaseQuantity,
+			AdjustedQuantity: adjQty, PackagedVolume: packVol, VolumeM3: volume,
+			LocalUnitPrice: localPrice, LocalSource: localSource, LocalCost: localPrice * adjQty,
+			SellVolume: qLocal.SellVolume, BuyVolume: qLocal.BuyVolume,
+		}
+		// Landed-cost candidates. Local has zero freight; external regions add
+		// packaged volume * freight rate per unit.
+		type candidate struct {
+			regionID        int
+			regionName      string
+			price           float64
+			source          string
+			freightPerUnit  float64
+			landed          float64
+			sellVol, buyVol int64
+			fallback        string
+			thin            bool
+			local           bool
+		}
+		var best *candidate
+		if localPrice > 0 {
+			best = &candidate{regionID: regionID, regionName: regionName, price: localPrice, source: localSource,
+				freightPerUnit: 0, landed: localPrice, sellVol: qLocal.SellVolume, buyVol: qLocal.BuyVolume,
+				fallback: qLocal.Fallback, thin: qLocal.Thin, local: true}
+		}
+		for _, cr := range compRegions {
+			if cr.ID == regionID {
+				continue
+			}
+			rp, ok := regionPrices[cr.ID]
+			if !ok {
+				continue
+			}
+			eng := newCostEngine(g, profile, "direct", rp, globals, sci)
+			q := eng.quote(in.MaterialTypeID)
+			if !q.Available || q.Price <= 0 {
+				continue
+			}
+			freightUnit := packVol * freight
+			landed := q.Price + freightUnit
+			if best == nil || landed < best.landed {
+				best = &candidate{regionID: cr.ID, regionName: cr.Name, price: q.Price,
+					source: sourcingQuoteSource(q, profile.PriceBasis), freightPerUnit: freightUnit, landed: landed,
+					sellVol: q.SellVolume, buyVol: q.BuyVolume, fallback: q.Fallback, thin: q.Thin}
+			}
+		}
+		if best == nil {
+			row.RecommendedSource = "unpriced"
+			row.Confidence = 0
+			out.Warnings = append(out.Warnings, fmt.Sprintf("no market price found for input %s (%d)", name, in.MaterialTypeID))
+			out.InputSourcing = append(out.InputSourcing, row)
+			continue
+		}
+		row.SellVolume, row.BuyVolume = best.sellVol, best.buyVol
+		row.BestRegionID = best.regionID
+		row.BestRegionName = best.regionName
+		row.BestUnitPrice = best.price
+		row.BestSource = best.source
+		row.LandedUnitCost = best.landed
+		row.LandedTotal = best.landed * adjQty
+		row.FreightPerUnit = best.freightPerUnit
+		row.FreightEstimate = best.freightPerUnit
+		row.FreightTotal = best.freightPerUnit * adjQty
+		if best.local {
+			row.RecommendedSource = "local"
+			row.BestUnitPrice = localPrice
+			row.BestSource = localSource
+			row.BestRegionID = regionID
+			row.BestRegionName = regionName
+			row.LandedUnitCost = localPrice
+			row.FreightPerUnit = 0
+			row.FreightEstimate = 0
+			row.FreightTotal = 0
+			row.LandedTotal = localPrice * adjQty
+			row.SavingTotal = 0
+		} else {
+			row.RecommendedSource = best.regionName
+			if localPrice > 0 {
+				row.SavingTotal = (localPrice - best.landed) * adjQty
+			}
+		}
+		conf := 100.0
+		if best.thin {
+			conf -= 45
+		}
+		if best.fallback != "" && best.fallback != "forecast" {
+			conf -= 10
+		}
+		if localPrice <= 0 {
+			conf -= 15
+		}
+		row.Confidence = math.Max(0, math.Min(100, conf))
+		out.InputSourcing = append(out.InputSourcing, row)
+	}
+	outputVolume := SDEPackagedVolume(g.Types, productID) * float64(primary.ProducedQuantity)
+	totalVolume := shoppingVolume + outputVolume
+	trips := 0
+	if shoppingVolume > 0 {
+		trips = int(math.Ceil(shoppingVolume / cargo))
+		if trips < 1 {
+			trips = 1
+		}
+	}
+	out.EstimatedLogistics = SourcingLogistics{
+		ShoppingVolumeM3: shoppingVolume, TotalVolumeM3: totalVolume, Trips: trips, CargoM3: cargo,
+		FreightISKPerM3: freight, EstimatedFreightISK: shoppingVolume * freight,
+	}
+	if out.Warnings == nil {
+		out.Warnings = []string{}
+	}
+	return out, nil
+}
+
 // BPCValueResult models a blueprint copy's economic value.
 type BPCValueResult struct {
-	BlueprintTypeID int              `json:"blueprint_type_id"`
-	BlueprintName   string           `json:"blueprint_name,omitempty"`
-	ProductTypeID   int              `json:"product_type_id"`
-	ProductName     string           `json:"product_name"`
-	ME              int              `json:"me"`
-	TE              int              `json:"te"`
-	Runs            int              `json:"runs"`
-	RegionID        int              `json:"region_id"`
-	UnitCost        float64          `json:"unit_cost"`
-	NetSell         float64          `json:"net_sell"`
-	MarginPerRun    float64          `json:"margin_per_run"`
-	TotalMargin     float64          `json:"total_margin"`
-	LiquidityDiscount float64        `json:"liquidity_discount"`
-	RiskHaircut     float64          `json:"risk_haircut"`
-	ReplacementCost float64          `json:"replacement_cost"`
-	ModeledValue    float64          `json:"modeled_value"`
-	BaseValue       float64          `json:"base_value"`
-	ResearchPremium float64          `json:"research_premium"`
-	Profile         IndustryProfile  `json:"profile"`
-	Invention       *InventionDetail `json:"invention,omitempty"`
-	Confidence      float64          `json:"confidence"`
-	Assumptions     []string         `json:"assumptions"`
-	Warnings        []string         `json:"warnings"`
-	AsOf            string           `json:"as_of"`
-	SDEVersion      string           `json:"sde_version"`
+	BlueprintTypeID   int              `json:"blueprint_type_id"`
+	BlueprintName     string           `json:"blueprint_name,omitempty"`
+	ProductTypeID     int              `json:"product_type_id"`
+	ProductName       string           `json:"product_name"`
+	ME                int              `json:"me"`
+	TE                int              `json:"te"`
+	Runs              int              `json:"runs"`
+	RegionID          int              `json:"region_id"`
+	UnitCost          float64          `json:"unit_cost"`
+	NetSell           float64          `json:"net_sell"`
+	MarginPerRun      float64          `json:"margin_per_run"`
+	TotalMargin       float64          `json:"total_margin"`
+	LiquidityDiscount float64          `json:"liquidity_discount"`
+	RiskHaircut       float64          `json:"risk_haircut"`
+	ReplacementCost   float64          `json:"replacement_cost"`
+	ModeledValue      float64          `json:"modeled_value"`
+	BaseValue         float64          `json:"base_value"`
+	ResearchPremium   float64          `json:"research_premium"`
+	Profile           IndustryProfile  `json:"profile"`
+	Invention         *InventionDetail `json:"invention,omitempty"`
+	Confidence        float64          `json:"confidence"`
+	Assumptions       []string         `json:"assumptions"`
+	Warnings          []string         `json:"warnings"`
+	AsOf              string           `json:"as_of"`
+	SDEVersion        string           `json:"sde_version"`
 }
 
 // BPCValue computes the conservative economic value of a blueprint copy.
@@ -1207,14 +1985,13 @@ func (ind *Industry) BPCValue(ctx context.Context, blueprintID int, me, te, runs
 	}, nil
 }
 
-
 // IndustryRegionActivity summarizes SCI for one activity across a region.
 type IndustryRegionActivity struct {
-	Activity    string  `json:"activity"`
-	Systems     int     `json:"systems"`
-	AvgIndex    float64 `json:"avg_cost_index"`
-	MinIndex    float64 `json:"min_cost_index"`
-	MaxIndex    float64 `json:"max_cost_index"`
+	Activity string  `json:"activity"`
+	Systems  int     `json:"systems"`
+	AvgIndex float64 `json:"avg_cost_index"`
+	MinIndex float64 `json:"min_cost_index"`
+	MaxIndex float64 `json:"max_cost_index"`
 }
 
 // IndustryRegionSystem is one system ranked by manufacturing cost index.
@@ -1229,15 +2006,15 @@ type IndustryRegionSystem struct {
 
 // IndustryRegionSummary powers the Industry card on region pages.
 type IndustryRegionSummary struct {
-	RegionID        int                     `json:"region_id"`
-	ProfileID       string                  `json:"profile_id"`
-	SDEImported     bool                    `json:"sde_imported"`
-	SDEVersion      string                  `json:"sde_version,omitempty"`
-	AsOf            string                  `json:"as_of,omitempty"`
-	Activities      []IndustryRegionActivity `json:"activities"`
-	Systems         []IndustryRegionSystem  `json:"systems"`
-	TopOpportunities []IndustryOpportunity  `json:"top_opportunities"`
-	Notes           []string                `json:"notes,omitempty"`
+	RegionID         int                      `json:"region_id"`
+	ProfileID        string                   `json:"profile_id"`
+	SDEImported      bool                     `json:"sde_imported"`
+	SDEVersion       string                   `json:"sde_version,omitempty"`
+	AsOf             string                   `json:"as_of,omitempty"`
+	Activities       []IndustryRegionActivity `json:"activities"`
+	Systems          []IndustryRegionSystem   `json:"systems"`
+	TopOpportunities []IndustryOpportunity    `json:"top_opportunities"`
+	Notes            []string                 `json:"notes,omitempty"`
 }
 
 // RegionSummary returns local system cost indices and top build opportunities
@@ -1344,41 +2121,41 @@ type IndustryBasketRequest struct {
 }
 
 type IndustryBasketLine struct {
-	TypeID        int     `json:"type_id"`
-	TypeName      string  `json:"type_name"`
-	Quantity      int     `json:"quantity"`
-	Buildable     bool    `json:"buildable"`
-	UnitCost      float64 `json:"unit_cost"`
-	BuildCost     float64 `json:"build_cost"`
-	SellP5        float64 `json:"sell_p5"`
-	BuyMax        float64 `json:"buy_max"`
-	MarketSell    float64 `json:"market_sell"`
-	MarketBuy     float64 `json:"market_buy"`
-	NetSell       float64 `json:"net_sell"`
-	Savings       float64 `json:"savings"`
-	MarginPct     float64 `json:"margin_pct"`
-	Confidence    float64 `json:"confidence"`
-	Error         string  `json:"error,omitempty"`
+	TypeID     int     `json:"type_id"`
+	TypeName   string  `json:"type_name"`
+	Quantity   int     `json:"quantity"`
+	Buildable  bool    `json:"buildable"`
+	UnitCost   float64 `json:"unit_cost"`
+	BuildCost  float64 `json:"build_cost"`
+	SellP5     float64 `json:"sell_p5"`
+	BuyMax     float64 `json:"buy_max"`
+	MarketSell float64 `json:"market_sell"`
+	MarketBuy  float64 `json:"market_buy"`
+	NetSell    float64 `json:"net_sell"`
+	Savings    float64 `json:"savings"`
+	MarginPct  float64 `json:"margin_pct"`
+	Confidence float64 `json:"confidence"`
+	Error      string  `json:"error,omitempty"`
 }
 
 type IndustryBasketResult struct {
-	LocationID         int                   `json:"location_id"`
-	RegionID           int                   `json:"region_id"`
-	Profile            IndustryProfile       `json:"profile"`
-	Mode               string                `json:"mode"`
-	SDEVersion         string                `json:"sde_version"`
-	AsOf               string                `json:"as_of"`
-	Currency           string                `json:"currency"`
-	TotalItems         int                   `json:"total_items"`
-	BuildableItems     int                   `json:"buildable_items"`
-	TotalBuildCost     float64               `json:"total_build_cost"`
-	BuildableMarketValue float64             `json:"buildable_market_value"`
-	TotalMarketValue   float64               `json:"total_market_value"`
-	TotalMarketBuy     float64               `json:"total_market_buy"`
-	Savings            float64               `json:"savings"`
-	SavingsPct         float64               `json:"savings_pct"`
-	Lines              []IndustryBasketLine  `json:"lines"`
-	Warnings           []string              `json:"warnings"`
+	LocationID           int                  `json:"location_id"`
+	RegionID             int                  `json:"region_id"`
+	Profile              IndustryProfile      `json:"profile"`
+	Mode                 string               `json:"mode"`
+	SDEVersion           string               `json:"sde_version"`
+	AsOf                 string               `json:"as_of"`
+	Currency             string               `json:"currency"`
+	TotalItems           int                  `json:"total_items"`
+	BuildableItems       int                  `json:"buildable_items"`
+	TotalBuildCost       float64              `json:"total_build_cost"`
+	BuildableMarketValue float64              `json:"buildable_market_value"`
+	TotalMarketValue     float64              `json:"total_market_value"`
+	TotalMarketBuy       float64              `json:"total_market_buy"`
+	Savings              float64              `json:"savings"`
+	SavingsPct           float64              `json:"savings_pct"`
+	Lines                []IndustryBasketLine `json:"lines"`
+	Warnings             []string             `json:"warnings"`
 }
 
 // BasketCost computes a direct/full-chain build cost for each buildable item

@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS sde_types (
     meta_group_id    INTEGER NOT NULL DEFAULT 0,
     meta_level       INTEGER NOT NULL DEFAULT 0,
     market_group_id  INTEGER NOT NULL DEFAULT 0,
-    special_edition  INTEGER NOT NULL DEFAULT 0
+    special_edition  INTEGER NOT NULL DEFAULT 0,
+    time_bonus_per_level DOUBLE PRECISION NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sde_types_name ON sde_types (name);
 
@@ -97,6 +98,9 @@ CREATE TABLE IF NOT EXISTS industry_opportunities (
     priced_inputs     INTEGER NOT NULL DEFAULT 0,
     total_inputs      INTEGER NOT NULL DEFAULT 0,
     computed_at       TEXT NOT NULL,
+    sell_volume       BIGINT NOT NULL DEFAULT 0,
+    buy_volume        BIGINT NOT NULL DEFAULT 0,
+    liquidity_score   DOUBLE PRECISION NOT NULL DEFAULT 0,
     PRIMARY KEY (region_id, profile_id, type_id, blueprint_type_id)
 );
 CREATE INDEX IF NOT EXISTS idx_industry_opp_rank ON industry_opportunities (region_id, profile_id, margin_pct DESC);

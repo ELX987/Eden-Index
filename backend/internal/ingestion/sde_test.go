@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,9 @@ func TestParseSDEZipFixture(t *testing.T) {
 			`{"_key": 9000, "name": {"en": "Widget Blueprint"}, "groupID": 105, "volume": 0.01, "portionSize": 1, "published": true}`+"\n"+
 			`{"_key": 9001, "name": {"en": "Widget Blueprint Copy"}, "groupID": 105, "volume": 0.01, "portionSize": 1, "published": true}`+"\n"+
 			`{"_key": 11442, "name": {"en": "Datacore"}, "groupID": 333, "published": true}`+"\n")
+	write("typeDogma.jsonl",
+		`{"_key": 11442, "dogmaAttributes": [{"attributeID": 1982, "value": -2.0}]}`+"\n"+
+			`{"_key": 34, "dogmaAttributes": [{"attributeID": 1982, "value": -1.0}]}`+"\n")
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -68,10 +72,31 @@ func TestParseSDEZipFixture(t *testing.T) {
 	if !found {
 		t.Fatal("invention recipe missing")
 	}
-	// Category mapping from groups.
+	// Category mapping from groups and dogma time bonuses from typeDogma.
+	typeBonuses := map[int]float64{}
 	for _, ty := range parsed.Types {
 		if ty.TypeID == 100 && ty.CategoryID != 4 {
 			t.Fatalf("widget category = %d want 4", ty.CategoryID)
+		}
+		typeBonuses[ty.TypeID] = ty.TimeBonusPerLevel
+	}
+	if typeBonuses[11442] != -2 || typeBonuses[34] != -1 || typeBonuses[100] != 0 {
+		t.Fatalf("time bonus per level = %+v", typeBonuses)
+	}
+}
+
+func TestParseSDEStreamsWithDogma(t *testing.T) {
+	blueprints := `{"_key": 9000, "activities": {"manufacturing": {"time": 120, "materials": [{"typeID": 34, "quantity": 10}], "products": [{"typeID": 100, "quantity": 1}]}}}`
+	types := `{"_key": 34, "name": {"en": "Tritanium"}, "groupID": 18, "volume": 0.01, "packagedVolume": 0.01, "published": true}` + "\n" +
+		`{"_key": 100, "name": {"en": "Widget"}, "groupID": 10, "volume": 1, "packagedVolume": 1, "published": true}`
+	dogma := `{"_key": 34, "dogmaAttributes": [{"attributeID": 1982, "value": -1.5}]}`
+	parsed, err := ParseSDEStreamsWithDogma(strings.NewReader(blueprints), strings.NewReader(types), strings.NewReader(dogma), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ty := range parsed.Types {
+		if ty.TypeID == 34 && ty.TimeBonusPerLevel != -1.5 {
+			t.Fatalf("tritanium time bonus = %v want -1.5", ty.TimeBonusPerLevel)
 		}
 	}
 }

@@ -34,6 +34,11 @@ const NAV = [
     ['/industry/blueprints', 'Blueprints & BPCs', 'M6 3h9l4 4v14H6zM15 3v5h4M9 13h6M9 17h6'],
     ['/industry/plans', 'Plans', 'M4 5h16v15H4zM8 3v4M16 3v4M8 11h8M8 15h5'],
   ]],
+  ['Combat', [
+    ['/combat', 'Combat Overview', 'M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z'],
+    ['/combat/battles', 'Battles', 'M4 6h16M4 12h16M4 18h10M18 16l2 2-2 2'],
+    ['/combat/import', 'Battle Import', 'M12 3v12M7 10l5 5 5-5M5 21h14'],
+  ]],
   ['Tools', [
     ['/appraisal', 'Appraisal', 'M9 4h6l1 3H8zM6 7h12v13H6zM9 12h6M9 16h4'],
     ['/prediction', 'Price Forecast', 'M3 17l6-6 4 4 8-8M14 7h7v7'],
@@ -137,7 +142,7 @@ export default function Layout() {
             <div key={section}>
               <div className="nav-section">{section}</div>
               {links.map(([to, label, d]) => (
-                <NavLink key={to} to={to} end={to === '/' || to === '/contracts' || to === '/economics' || to === '/industry'} onClick={() => setOpen(false)} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                <NavLink key={to} to={to} end={to === '/' || to === '/contracts' || to === '/economics' || to === '/industry' || to === '/combat'} onClick={() => setOpen(false)} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                   <Icon d={d} /> {label}
                 </NavLink>
               ))}

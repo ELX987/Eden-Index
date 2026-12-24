@@ -31,6 +31,7 @@ const (
 	JobZkill       = "zkill"
 	JobIndustry    = "industry"
 	JobSDE         = "sde"
+	JobCombat      = "combat"
 )
 
 // JobInfo describes a scheduled job for the status API.
@@ -106,6 +107,9 @@ type Options struct {
 	SDE              *SDEImporter // nil disables static-data recipe import
 	IndustryRegions  []int
 	IndustryProfiles []string
+
+	Combat         *CombatImporter // nil disables the scheduled combat import/rollup job
+	CombatInterval time.Duration   // 0 disables the combat job
 }
 
 func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
@@ -166,6 +170,9 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 	}
 	if opt.SDE != nil {
 		w.add(JobSDE, 7*24*time.Hour, opt.SDE.Run)
+	}
+	if opt.Combat != nil && opt.CombatInterval > 0 {
+		w.add(JobCombat, opt.CombatInterval, opt.Combat.RunScheduled)
 	}
 	regions, profiles := opt.IndustryRegions, opt.IndustryProfiles
 	w.add(JobIndustry, 24*time.Hour, func(ctx context.Context, rep JobReporter) error {

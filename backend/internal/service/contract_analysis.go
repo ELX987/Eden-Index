@@ -149,19 +149,23 @@ type Quote struct {
 // ValuedLine is one contract line with its market value and liquidity.
 type ValuedLine struct {
 	ContractItem
-	Name      string     `json:"name"`
-	UnitSell  *float64   `json:"unit_sell"`
-	UnitBuy   *float64   `json:"unit_buy"`
-	LineSell  float64    `json:"line_sell"`
-	LineBuy   float64    `json:"line_buy"`
-	CCPAvg    *float64   `json:"ccp_avg,omitempty"`
-	Priced    bool       `json:"priced"`
-	Note      string     `json:"note,omitempty"`
-	Flagged   bool       `json:"flagged,omitempty"`
-	Share     float64    `json:"share"` // of the contract's sell value
-	TTLDays   *float64   `json:"ttl_days"`
-	PriceRisk *float64   `json:"price_risk_pct"`
-	Liquidity *Liquidity `json:"liquidity,omitempty"`
+	Name                  string     `json:"name"`
+	UnitSell              *float64   `json:"unit_sell"`
+	UnitBuy               *float64   `json:"unit_buy"`
+	LineSell              float64    `json:"line_sell"`
+	LineBuy               float64    `json:"line_buy"`
+	CCPAvg                *float64   `json:"ccp_avg,omitempty"`
+	Priced                bool       `json:"priced"`
+	Note                  string     `json:"note,omitempty"`
+	Flagged               bool       `json:"flagged,omitempty"`
+	Share                 float64    `json:"share"` // of the contract's sell value
+	TTLDays               *float64   `json:"ttl_days"`
+	PriceRisk             *float64   `json:"price_risk_pct"`
+	Liquidity             *Liquidity `json:"liquidity,omitempty"`
+	BPCModelledValue      *float64   `json:"bpc_modelled_value,omitempty"`
+	BPCModelledConfidence *float64   `json:"bpc_modelled_confidence,omitempty"`
+	BPCModelledNote       string     `json:"bpc_modelled_note,omitempty"`
+	BPCResearchPremium    *float64   `json:"bpc_research_premium,omitempty"`
 }
 
 // FairPrice turns a Jita quote into the unit prices used for valuation.
@@ -357,6 +361,7 @@ func ValueContract(c *Contract, items []ContractItem, quotes map[int]Quote, liq 
 			ln.PriceRisk = PriceRisk(ln.Liquidity.Volatility, ln.TTLDays)
 		}
 	}
+	v.ValueSellWithBPC = v.ValueSell
 	return v, lines
 }
 
@@ -376,52 +381,56 @@ func DefaultContractParams() ContractParams {
 
 // Opportunity is a scored contract.
 type Opportunity struct {
-	ContractID     int64    `json:"contract_id"`
-	RegionID       int      `json:"region_id"`
-	RegionName     string   `json:"region_name"`
-	Type           string   `json:"type"`
-	Title          string   `json:"title,omitempty"`
-	Cost           float64  `json:"cost"` // price/buyout plus requested items
-	Price          float64  `json:"price"`
-	Buyout         *float64 `json:"buyout,omitempty"`
-	Reward         float64  `json:"reward,omitempty"`
-	Collateral     float64  `json:"collateral,omitempty"`
-	Volume         float64  `json:"volume"`
-	DateIssued     string   `json:"date_issued"`
-	DateExpired    string   `json:"date_expired"`
-	HoursLeft      float64  `json:"hours_left"`
-	TopTypeID      int      `json:"top_type_id,omitempty"`
-	TopTypeName    string   `json:"top_type_name,omitempty"`
-	Category       string   `json:"category,omitempty"`
-	Items          int      `json:"items"`
-	DistinctTypes  int      `json:"distinct_types"`
-	Valued         bool     `json:"valued"`
-	Value          *float64 `json:"value"` // per mode
-	ValueSell      *float64 `json:"value_sell"`
-	ValueBuy       *float64 `json:"value_buy"`
-	NetProfit      *float64 `json:"net_profit"`
-	MarginPct      *float64 `json:"margin_pct"`
-	Profit1Sigma   *float64 `json:"profit_1sigma"` // net profit after a one-sigma adverse price move while liquidating
-	TTLDays        *float64 `json:"ttl_days"`
-	TTLWeighted    *float64 `json:"ttl_weighted"`
-	HistoryCover   *float64 `json:"history_cover"` // share of value with Jita trade history
-	Volatility     *float64 `json:"volatility"`
-	Liquid7d       *float64 `json:"liquid_7d"`
-	Risk           float64  `json:"risk"`
-	Confidence     float64  `json:"confidence"`
-	LiquidityScore float64  `json:"liquidity"`
-	Score          float64  `json:"score"`
-	Classification string   `json:"classification"`
-	Tags           []string `json:"tags"`
-	Warnings       []string `json:"warnings"`
-	Why            string   `json:"why"`
-	Jumps          *int     `json:"jumps,omitempty"`
-	ISKPerJump     *float64 `json:"isk_per_jump,omitempty"`
-	ISKPerM3       *float64 `json:"isk_per_m3,omitempty"`
-	RewardCollPct  *float64 `json:"reward_collateral_pct,omitempty"`
-	StartName      string   `json:"start_name,omitempty"`
-	EndName        string   `json:"end_name,omitempty"`
-	IssuerName     string   `json:"issuer_name,omitempty"`
+	ContractID       int64    `json:"contract_id"`
+	RegionID         int      `json:"region_id"`
+	RegionName       string   `json:"region_name"`
+	Type             string   `json:"type"`
+	Title            string   `json:"title,omitempty"`
+	Cost             float64  `json:"cost"` // price/buyout plus requested items
+	Price            float64  `json:"price"`
+	Buyout           *float64 `json:"buyout,omitempty"`
+	Reward           float64  `json:"reward,omitempty"`
+	Collateral       float64  `json:"collateral,omitempty"`
+	Volume           float64  `json:"volume"`
+	DateIssued       string   `json:"date_issued"`
+	DateExpired      string   `json:"date_expired"`
+	HoursLeft        float64  `json:"hours_left"`
+	TopTypeID        int      `json:"top_type_id,omitempty"`
+	TopTypeName      string   `json:"top_type_name,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	Items            int      `json:"items"`
+	DistinctTypes    int      `json:"distinct_types"`
+	Valued           bool     `json:"valued"`
+	Value            *float64 `json:"value"` // per mode
+	ValueSell        *float64 `json:"value_sell"`
+	ValueBuy         *float64 `json:"value_buy"`
+	NetProfit        *float64 `json:"net_profit"`
+	MarginPct        *float64 `json:"margin_pct"`
+	Profit1Sigma     *float64 `json:"profit_1sigma"` // net profit after a one-sigma adverse price move while liquidating
+	TTLDays          *float64 `json:"ttl_days"`
+	TTLWeighted      *float64 `json:"ttl_weighted"`
+	HistoryCover     *float64 `json:"history_cover"` // share of value with Jita trade history
+	Volatility       *float64 `json:"volatility"`
+	Liquid7d         *float64 `json:"liquid_7d"`
+	Risk             float64  `json:"risk"`
+	Confidence       float64  `json:"confidence"`
+	LiquidityScore   float64  `json:"liquidity"`
+	Score            float64  `json:"score"`
+	Classification   string   `json:"classification"`
+	Tags             []string `json:"tags"`
+	Warnings         []string `json:"warnings"`
+	Why              string   `json:"why"`
+	Jumps            *int     `json:"jumps,omitempty"`
+	ISKPerJump       *float64 `json:"isk_per_jump,omitempty"`
+	ISKPerM3         *float64 `json:"isk_per_m3,omitempty"`
+	RewardCollPct    *float64 `json:"reward_collateral_pct,omitempty"`
+	StartName        string   `json:"start_name,omitempty"`
+	EndName          string   `json:"end_name,omitempty"`
+	IssuerName       string   `json:"issuer_name,omitempty"`
+	BPCModelledValue *float64 `json:"bpc_modelled_value,omitempty"`
+	ValueSellWithBPC *float64 `json:"value_sell_with_bpc,omitempty"`
+	NetProfitWithBPC *float64 `json:"net_profit_with_bpc,omitempty"`
+	MarginPctWithBPC *float64 `json:"margin_pct_with_bpc,omitempty"`
 }
 
 func hoursUntil(ts string, now time.Time) float64 {
@@ -541,7 +550,22 @@ func EvaluateContract(c *Contract, v *ContractValue, p ContractParams, watched b
 		if v.BPCs > 0 {
 			risk += math.Min(16, 4*float64(v.BPCs))
 			tag("BPC")
-			warn(fmt.Sprintf("%d blueprint copy line(s) have no market price and are excluded from the value.", v.BPCs))
+			if v.BPCModelledLines > 0 {
+				warn(fmt.Sprintf("%d blueprint copy line(s) have no direct market price; their modelled value (%s ISK) is shown separately and excluded from the canonical value.", v.BPCs, fmtISK(v.BPCModelledTotal)))
+			} else {
+				warn(fmt.Sprintf("%d blueprint copy line(s) have no market price and are excluded from the value.", v.BPCs))
+			}
+		}
+		if v.BPCModelledLines > 0 {
+			modelled := v.BPCModelledTotal
+			o.BPCModelledValue = ptr(modelled)
+			o.ValueSellWithBPC = ptr(v.ValueSell + modelled)
+			valueWithBPC := value + modelled
+			netWithBPC := valueWithBPC*(1-fees) - o.Cost
+			o.NetProfitWithBPC = ptr(netWithBPC)
+			if o.Cost > 0 {
+				o.MarginPctWithBPC = ptr(netWithBPC / o.Cost * 100)
+			}
 		}
 		if missing := v.ItemsTotal - v.ItemsPriced - v.BPCs; missing > 0 {
 			risk += math.Min(20, 3*float64(missing))
@@ -754,9 +778,114 @@ type contractState struct {
 	category  map[int]string // type id -> root market group name
 }
 
+type bpcModel struct {
+	res *BPCValueResult
+}
+
 type contractCache struct {
 	mu    sync.Mutex
 	state *contractState
+	// BPC modelled values are cached by blueprint/ME/TE/runs so repeated
+	// contract scans and detail views do not recompute the same build cost.
+	bpcMu    sync.Mutex
+	industry *Industry
+	bpc      map[string]*bpcModel
+}
+
+const maxContractBPCCache = 500
+
+// bpcValue computes (and caches) the modelled value of one blueprint copy.
+func (a *Analysis) bpcValue(ctx context.Context, blueprintID, me, te, runs int) *BPCValueResult {
+	if blueprintID <= 0 {
+		return nil
+	}
+	if runs <= 0 {
+		runs = 1
+	}
+	if runs > 1000 {
+		runs = 1000
+	}
+	if me < 0 {
+		me = 0
+	} else if me > 10 {
+		me = 10
+	}
+	if te < 0 {
+		te = 0
+	} else if te > 20 {
+		te = 20
+	}
+	key := fmt.Sprintf("%d:%d:%d:%d", blueprintID, me, te, runs)
+	a.cc.bpcMu.Lock()
+	if a.cc.bpc == nil {
+		a.cc.bpc = map[string]*bpcModel{}
+	}
+	if m, ok := a.cc.bpc[key]; ok {
+		a.cc.bpcMu.Unlock()
+		if m == nil {
+			return nil
+		}
+		return m.res
+	}
+	if len(a.cc.bpc) >= maxContractBPCCache {
+		a.cc.bpcMu.Unlock()
+		return nil
+	}
+	if a.cc.industry == nil {
+		a.cc.industry = NewIndustry(a.DB)
+	}
+	ind := a.cc.industry
+	a.cc.bpcMu.Unlock()
+	res, err := ind.BPCValue(ctx, blueprintID, me, te, runs, ReferenceRegion)
+	if err != nil {
+		res = nil
+	}
+	a.cc.bpcMu.Lock()
+	a.cc.bpc[key] = &bpcModel{res: res}
+	a.cc.bpcMu.Unlock()
+	return res
+}
+
+// enrichBPC adds the modelled BPC value to blueprint-copy lines and the
+// contract totals without changing the canonical market value fields.
+func (a *Analysis) enrichBPC(ctx context.Context, v *ContractValue, lines []ValuedLine) {
+	if v == nil {
+		return
+	}
+	v.BPCModelledTotal = 0
+	v.BPCModelledLines = 0
+	for i := range lines {
+		ln := &lines[i]
+		if !ln.BPC || !ln.Included {
+			continue
+		}
+		me, te, runs := 0, 0, 1
+		if ln.ME != nil {
+			me = *ln.ME
+		}
+		if ln.TE != nil {
+			te = *ln.TE
+		}
+		if ln.Runs != nil && *ln.Runs > 0 {
+			runs = *ln.Runs
+		}
+		res := a.bpcValue(ctx, ln.TypeID, me, te, runs)
+		if res == nil {
+			continue
+		}
+		qty := float64(ln.Quantity)
+		if qty < 1 {
+			qty = 1
+		}
+		val := res.ModeledValue * qty
+		ln.BPCModelledValue = ptr(val)
+		ln.BPCModelledConfidence = ptr(res.Confidence)
+		ln.BPCResearchPremium = ptr(res.ResearchPremium * qty)
+		ln.BPCModelledNote = "modelled blueprint-copy value; shown separately from market value"
+		v.BPCModelledLines++
+		v.BPCModelledTotal += val
+	}
+	v.ValueSellWithBPC = v.ValueSell + v.BPCModelledTotal
 }
 
 const contractStateTTL = 2 * time.Minute
@@ -781,6 +910,9 @@ func (a *Analysis) InvalidateContracts() {
 	a.cc.mu.Lock()
 	a.cc.state = nil
 	a.cc.mu.Unlock()
+	a.cc.bpcMu.Lock()
+	a.cc.bpc = nil
+	a.cc.bpcMu.Unlock()
 }
 
 func (a *Analysis) loadContractState(ctx context.Context) (*contractState, error) {
@@ -821,7 +953,8 @@ func (a *Analysis) loadContractState(ctx context.Context) (*contractState, error
 		if c.ItemsStatus != "ok" {
 			continue
 		}
-		v, _ := ValueContract(c, st.items[c.ContractID], st.quotes, st.liq, st.types, now)
+		v, lines := ValueContract(c, st.items[c.ContractID], st.quotes, st.liq, st.types, now)
+		a.enrichBPC(ctx, &v, lines)
 		st.values[c.ContractID] = v
 	}
 	if st.names, err = a.DB.Names(ctx, uniq64(nameIDs)); err != nil {
@@ -1221,6 +1354,7 @@ func (a *Analysis) ContractDetail(ctx context.Context, id int64, p ContractParam
 	out := &ContractDetail{Contract: *c, Params: p, SpaceClass: st.regions[c.RegionID].SpaceClass, Lines: []ValuedLine{}, Curve: []LiquidationPoint{}}
 	if c.ItemsStatus == "ok" {
 		v, lines := ValueContract(c, items, st.quotes, st.liq, st.types, now)
+		a.enrichBPC(ctx, &v, lines)
 		st.values[id] = v
 		out.Value, out.Lines = &v, lines
 		out.Curve = liquidationCurve(lines, v.ValueSell)

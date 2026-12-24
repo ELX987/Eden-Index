@@ -12,7 +12,7 @@ No visitor accounts, SSO scopes, private EVE data, payments or advertising are
 part of the project. Everything is derived from public data and is intended
 for non-commercial fan use; see `THIRD_PARTY_NOTICES.md`.
 
-*Last updated: 2026-12-19.*
+*Last updated: 2026-12-24.*
 
 ## Current architecture (as built)
 
@@ -35,9 +35,13 @@ for non-commercial fan use; see `THIRD_PARTY_NOTICES.md`.
   rollups, Eden Index cost-of-goods basket, movers, arbitrage/trade routes,
   regional comparison, cross-market gaps, damped-Holt 30-day forecasts,
   System Threat scoring, appraisal/refining/compression, contract analysis and
-  indexes, and Industry Intelligence (recipe graph, cost/build-vs-buy tree,
-  invention, margins/opportunities, history/forecast, production plans, BPC
-  valuation).
+  indexes, Industry Intelligence (recipe graph, skill time bonuses, cost/build-vs-buy
+  tree/Chain Explorer, invention, margins/opportunities with liquidity,
+  history/forecast cost bands, regional sourcing and build-location comparison,
+  production plans with hauling volumes, BPC valuation, contract BPC modelled
+  value) and Combat & Battle Intelligence (canonical battles, ESI/Zkillboard
+  and manual killmail import jobs, valuation cascade and insurance, regional
+  impact scoring, baselines/rollups, region/system/item battle views).
 - **External clients:** ESI public routes with throttling/backoff, EVE Ref MER
   mirror (legacy CCP CDN fallback), EVE Ref SDE JSONL mirror (or local ZIP/dir),
   Zkillboard statistics API, and optional webhook delivery for price and
@@ -94,7 +98,8 @@ for non-commercial fan use; see `THIRD_PARTY_NOTICES.md`.
 | Public contracts / Contract mode | Implemented (Go reimplementation of EVE Contract Radar ideas): scanning, valuation, liquidity/TTL, indexes, courier routes, webhook alerts |
 | Cross-market gaps, price forecasts, System Threat/Zkillboard | Implemented with scheduled jobs and API/UI |
 | Static Data Export import | Implemented: EVE Ref JSONL mirror, local ZIP/dir, cache, `sde` job and `-run sde` |
-| Industry Intelligence | Implemented: recipe graph, profiles, cost/tree/margin/history/forecast/plan/BPC API and five UI pages + item build card; see `docs/methodology-industry.md` |
+| Industry Intelligence | Implemented: recipe graph, profiles, skill time bonuses, cost/tree/margin/history/forecast bands/plan/sourcing/BPC API and five UI pages + item build card + contract BPC modelled value; see `docs/methodology-industry.md` |
+| Combat & Battle Intelligence | Implemented: canonical battles and killmail storage, ESI/Zkillboard/manual import job pipeline, valuation with insurance and coverage, regional impact, baselines/rollups, region/system/item integrations and combat workspace UI; see `docs/methodology-combat.md` |
 | Ops/CI/notices/hygiene | Implemented: Docker/Compose profiles and health, `/healthz`, CI audits and schema drift, issue/PR templates, CODEOWNERS, operations runbook, third-party notices |
 | Testing | Backend unit/integration tests (SQLite and PostgreSQL when configured), frontend helper tests, lint/build in CI |
 
@@ -104,13 +109,36 @@ for non-commercial fan use; see `THIRD_PARTY_NOTICES.md`.
 - Auction bids and issuer history in contract mode; haul-aware valuation
   outside The Forge; per-item contract price history charts.
 - Industry: verify structure/rig skill and tax assumptions against future game
-  changes; consider richer invention/decryptor modelling; add automatic prune
-  policies for `job_runs` and historical derived tables if growth warrants.
+  changes; richer invention/decryptor modelling (no decryptor presets yet);
+  SDE recipe diff reports; add automatic prune policies for `job_runs` and
+  historical derived tables if growth warrants.
+- Combat: add optional scheduled related-report ingestion and verified provider
+  drop-rate adjustments; add event/ship-class doctrine tags; support more
+  third-party battle report formats; consider per-pilot insurance policy
+  modelling if public data becomes available.
 - Investigate/migrate the legacy Python scripts outside this repo if any
   remain; Eden Index itself is self-contained.
 - Continue periodic dependency/base-image updates and restore drills.
 
 ## Changelog (condensed)
+
+### 2026-12-24: Industry Intelligence completion + Combat & Battle Intelligence
+- Industry: SDE attribute 1982 skill time bonuses and `required_skill_level`
+  assumptions; forecast cost bands propagated from stored input predictions;
+  regional sourcing and build-location comparison; plan hauling volumes/trips/
+  freight; opportunity liquidity/depth; contract BPC modelled value; interactive
+  Chain Explorer with build/buy alternatives; updated methodology docs.
+- Combat: new combat schema, canonical battle construction with dedupe/merge,
+  ESI price-cascade valuation with insurance bounds and versioned revaluation,
+  six-component regional impact scoring with baselines and daily rollups,
+  async import jobs (ESI/Zkillboard references, manual killmail payload JSON and
+  killmail id/hash CSV), combat API, React workspace, region/system/item
+  integrations, scheduled `combat` job and methodology docs.
+- Data: MER `static_solarsystems.csv` now reads `solarsystem_metagroup` (security
+  band + approximate security) and the SDE importer upserts exact
+  `mapSolarSystems`/`mapConstellations` security, constellation and geometry,
+  fixing empty/zero security data for System Threat, combat valuation context
+  and build-location sourcing.
 
 ### 2026-12-19: Cleanup, Industry Intelligence documentation and hygiene
 - Documented Industry Intelligence pages, endpoints, new tables and jobs in the

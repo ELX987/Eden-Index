@@ -30,6 +30,7 @@ type Server struct {
 	db       *service.Database
 	analysis *service.Analysis
 	industry *service.Industry
+	combat   *service.Combat
 	worker   *ingestion.Worker // nil when ingestion is disabled
 	ing      *ingestion.Ingestor
 	started  time.Time
@@ -53,6 +54,10 @@ type Server struct {
 	inflight chan struct{}
 	// Logs, when set, backs the admin panel's server log view.
 	Logs interface{ Lines() []string }
+	// combatProcess, when set, runs a queued combat import job asynchronously
+	// using the ingestion clients (ESI/Zkill). When nil, manual payload jobs are
+	// processed by the service layer directly.
+	combatProcess func(ctx context.Context, jobID string)
 }
 
 type cacheEntry struct {
@@ -61,7 +66,7 @@ type cacheEntry struct {
 }
 
 func NewServer(cfg *config.Config, db *service.Database, an *service.Analysis, ing *ingestion.Ingestor, w *ingestion.Worker) *Server {
-	return &Server{cfg: cfg, db: db, analysis: an, industry: service.NewIndustry(db), ing: ing, worker: w, started: time.Now(),
+	return &Server{cfg: cfg, db: db, analysis: an, industry: service.NewIndustry(db), combat: service.NewCombat(db), ing: ing, worker: w, started: time.Now(),
 		auth:     newAdminAuth(cfg.AdminUser, cfg.AdminPassword, cfg.AdminToken),
 		inflight: make(chan struct{}, max(cfg.APIConcurrency, 1))}
 }
@@ -120,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	s.vulnerabilityRoutes(mux)
 	s.predictionRoutes(mux)
 	s.industryRoutes(mux)
+	s.combatRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown endpoint")
 	})

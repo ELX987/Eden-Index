@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   COURIER_CSV_HEADER,
   OPPORTUNITY_SORTS,
+  bpcSummary,
   courierCsv,
   courierFilter,
   courierQuery,
@@ -87,4 +88,40 @@ test('overview guards nil categories and empty/courier-only overviews', () => {
   assert.deepEqual(overviewCategoryRows(undefined), [])
   assert.deepEqual(overviewCategoryRows([{ category: 'Courier', price_index: null }]), [])
   assert.deepEqual(overviewCategoryRows([null, { category: 'A', price_index: 100 }]), [{ category: 'A', price_index: 100 }])
+})
+
+test('bpcSummary aggregates modelled BPC fields separately from canonical value', () => {
+  const lines = [
+    { record_id: 1, bpc_modelled_value: 1e6, bpc_modelled_confidence: 80, bpc_modelled_note: 'uses ME10', bpc_research_premium: 100 },
+    { record_id: 2, bpc_modelled_value: 3e6, bpc_modelled_confidence: 60, bpc_modelled_note: 'uses ME10', bpc_research_premium: 50 },
+    { record_id: 3, type_id: 5 },
+  ]
+  const s = bpcSummary(
+    lines,
+    { bpc_modelled_total: 4e6, bpc_modelled_lines: 2, value_sell_with_bpc: 9e6, bpcs: 2 },
+    { bpc_modelled_value: 4e6, net_profit_with_bpc: 5e6, margin_pct_with_bpc: 12.5 },
+  )
+  assert.equal(s.hasBpc, true)
+  assert.equal(s.hasModel, true)
+  assert.equal(s.total, 4e6)
+  assert.equal(s.lineCount, 2)
+  assert.equal(s.count, 2)
+  assert.equal(s.confidence, 65)
+  assert.equal(s.premium, 150)
+  assert.equal(s.hasPremium, true)
+  assert.deepEqual(s.notes, ['uses ME10'])
+  assert.equal(s.valueWithBpc, 9e6)
+  assert.equal(s.profitWithBpc, 5e6)
+  assert.equal(s.marginWithBpc, 12.5)
+
+  const bare = bpcSummary([], {}, {})
+  assert.equal(bare.hasBpc, false)
+  assert.equal(bare.hasModel, false)
+  assert.equal(bare.total, 0)
+  assert.equal(bare.confidence, null)
+
+  const oldBackend = bpcSummary([{ is_blueprint_copy: true }], { bpcs: 1 }, null)
+  assert.equal(oldBackend.hasBpc, true)
+  assert.equal(oldBackend.hasModel, false)
+  assert.equal(oldBackend.count, 1)
 })

@@ -14,4 +14,5 @@ export const JOB_HELP = {
   vulnerability: 'Recomputes per-system security threat/vulnerability scores from recent kills, contracts and regional metrics.',
   zkill: 'Folds public Zkillboard activity into vulnerability scores for high-scoring systems.',
   industry: 'Refreshes ESI industry cost indices and precomputed build-margin rankings for manufacturing and invention.',
+  combat: 'Refreshes insurance prices from ESI, processes queued battle imports, revalues recent battles, rebuilds regional combat baselines and daily battle rollups.',
 }

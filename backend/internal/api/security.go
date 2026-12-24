@@ -151,12 +151,28 @@ func requestCost(r *http.Request) float64 {
 	case strings.HasPrefix(p, "/api/v1/industry/"):
 		switch {
 		case strings.HasSuffix(p, "/overview"), strings.HasSuffix(p, "/margin"),
-			strings.HasSuffix(p, "/forecast"), strings.HasSuffix(p, "/bpc-value"), strings.HasSuffix(p, "/region"):
+			strings.HasSuffix(p, "/forecast"), strings.HasSuffix(p, "/bpc-value"),
+			strings.HasSuffix(p, "/region"), strings.HasSuffix(p, "/sourcing"):
 			return 3
 		default:
 			// Cheap, cached/static lookups: profiles, recipes, items, history.
 			return 1
 		}
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/battles/import"):
+		return 10
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/revalue"):
+		return 5
+	case strings.HasPrefix(p, "/api/v1/battles") || strings.HasPrefix(p, "/api/v1/combat/") || strings.HasPrefix(p, "/api/v1/killmails/"):
+		switch {
+		case strings.Contains(p, "/export"):
+			return 3
+		case strings.HasPrefix(p, "/api/v1/combat/overview"):
+			return 2
+		default:
+			return 1
+		}
+	case strings.Contains(p, "/combat") && strings.HasPrefix(p, "/api/v1/regions/"):
+		return 2
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/prediction/"):
 		return 5
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/arbitrage/jumps"):

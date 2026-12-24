@@ -27,15 +27,15 @@ func (d *Database) ReplaceSDE(ctx context.Context, imp SDEImport, types []SDETyp
 	}
 	for _, t := range types {
 		_, err := tx.ExecContext(ctx, d.rebind(`INSERT INTO sde_types
-			(type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume, portion_size, published,
+			(type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume, time_bonus_per_level, portion_size, published,
 			 base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT (type_id) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, group_name=excluded.group_name,
 			category_id=excluded.category_id, category_name=excluded.category_name, volume=excluded.volume,
-			packaged_volume=excluded.packaged_volume, portion_size=excluded.portion_size, published=excluded.published,
+			packaged_volume=excluded.packaged_volume, time_bonus_per_level=excluded.time_bonus_per_level, portion_size=excluded.portion_size, published=excluded.published,
 			base_price=excluded.base_price, tech_level=excluded.tech_level, meta_group_id=excluded.meta_group_id,
 			meta_level=excluded.meta_level, market_group_id=excluded.market_group_id, special_edition=excluded.special_edition`),
-			t.TypeID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.CategoryName, t.Volume, t.PackagedVolume, t.PortionSize,
+			t.TypeID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.CategoryName, t.Volume, t.PackagedVolume, t.TimeBonusPerLevel, t.PortionSize,
 			boolInt(t.Published), t.BasePrice, t.TechLevel, t.MetaGroupID, t.MetaLevel, t.MarketGroupID, boolInt(t.SpecialEdition))
 		if err != nil {
 			return err
@@ -121,7 +121,7 @@ func (d *Database) LoadIndustryGraph(ctx context.Context) (*IndustryGraph, error
 	}
 	types := map[int]SDEType{}
 	rows, err := d.query(ctx, `SELECT type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume,
-		portion_size, published, base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition FROM sde_types`)
+		time_bonus_per_level, portion_size, published, base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition FROM sde_types`)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (d *Database) LoadIndustryGraph(ctx context.Context) (*IndustryGraph, error
 		var t SDEType
 		var pub, special int
 		if err := rows.Scan(&t.TypeID, &t.Name, &t.GroupID, &t.GroupName, &t.CategoryID, &t.CategoryName, &t.Volume, &t.PackagedVolume,
-			&t.PortionSize, &pub, &t.BasePrice, &t.TechLevel, &t.MetaGroupID, &t.MetaLevel, &t.MarketGroupID, &special); err != nil {
+			&t.TimeBonusPerLevel, &t.PortionSize, &pub, &t.BasePrice, &t.TechLevel, &t.MetaGroupID, &t.MetaLevel, &t.MarketGroupID, &special); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -285,15 +285,18 @@ func (d *Database) ReplaceIndustryOpportunities(ctx context.Context, regionID in
 	for _, r := range rows {
 		if _, err := tx.ExecContext(ctx, d.rebind(`INSERT INTO industry_opportunities
 			(region_id, profile_id, type_id, blueprint_type_id, activity, type_name, unit_cost, total_cost, sell_p5, buy_max, net_sell,
-			 margin_pct, roi_pct, profit_per_job, capital, isk_per_hour, confidence, priced_inputs, total_inputs, computed_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			 margin_pct, roi_pct, profit_per_job, capital, isk_per_hour, confidence, priced_inputs, total_inputs, computed_at,
+			 sell_volume, buy_volume, liquidity_score)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT (region_id, profile_id, type_id, blueprint_type_id) DO UPDATE SET
 			 activity=excluded.activity, type_name=excluded.type_name, unit_cost=excluded.unit_cost, total_cost=excluded.total_cost,
 			 sell_p5=excluded.sell_p5, buy_max=excluded.buy_max, net_sell=excluded.net_sell, margin_pct=excluded.margin_pct,
 			 roi_pct=excluded.roi_pct, profit_per_job=excluded.profit_per_job, capital=excluded.capital, isk_per_hour=excluded.isk_per_hour,
-			 confidence=excluded.confidence, priced_inputs=excluded.priced_inputs, total_inputs=excluded.total_inputs, computed_at=excluded.computed_at`),
+			 confidence=excluded.confidence, priced_inputs=excluded.priced_inputs, total_inputs=excluded.total_inputs, computed_at=excluded.computed_at,
+			 sell_volume=excluded.sell_volume, buy_volume=excluded.buy_volume, liquidity_score=excluded.liquidity_score`),
 			regionID, profileID, r.TypeID, r.BlueprintTypeID, r.Activity, r.TypeName, r.UnitCost, r.TotalCost, r.SellP5, r.BuyMax,
-			r.NetSell, r.MarginPct, r.ROIPct, r.ProfitPerJob, r.Capital, r.ISKPerHour, r.Confidence, r.PricedInputs, r.TotalInputs, now); err != nil {
+			r.NetSell, r.MarginPct, r.ROIPct, r.ProfitPerJob, r.Capital, r.ISKPerHour, r.Confidence, r.PricedInputs, r.TotalInputs, now,
+			r.SellVolume, r.BuyVolume, r.LiquidityScore); err != nil {
 			return err
 		}
 	}
@@ -302,28 +305,31 @@ func (d *Database) ReplaceIndustryOpportunities(ctx context.Context, regionID in
 
 // IndustryOpportunity is one ranked buildable item for a region/profile.
 type IndustryOpportunity struct {
-	TypeID        int     `json:"type_id"`
-	BlueprintTypeID int   `json:"blueprint_type_id"`
-	Activity      string  `json:"activity"`
-	TypeName      string  `json:"type_name"`
-	CategoryID    int     `json:"category_id,omitempty"`
-	CategoryName  string  `json:"category_name,omitempty"`
-	GroupName     string  `json:"group_name,omitempty"`
-	TechLevel     int     `json:"tech_level,omitempty"`
-	UnitCost      float64 `json:"unit_cost"`
-	TotalCost     float64 `json:"total_cost"`
-	SellP5        float64 `json:"sell_p5"`
-	BuyMax        float64 `json:"buy_max"`
-	NetSell       float64 `json:"net_sell"`
-	MarginPct     float64 `json:"margin_pct"`
-	ROIPct        float64 `json:"roi_pct"`
-	ProfitPerJob  float64 `json:"profit_per_job"`
-	Capital       float64 `json:"capital"`
-	ISKPerHour    float64 `json:"isk_per_hour"`
-	Confidence    float64 `json:"confidence"`
-	PricedInputs  int     `json:"priced_inputs"`
-	TotalInputs   int     `json:"total_inputs"`
-	ComputedAt    string  `json:"computed_at,omitempty"`
+	TypeID          int     `json:"type_id"`
+	BlueprintTypeID int     `json:"blueprint_type_id"`
+	Activity        string  `json:"activity"`
+	TypeName        string  `json:"type_name"`
+	CategoryID      int     `json:"category_id,omitempty"`
+	CategoryName    string  `json:"category_name,omitempty"`
+	GroupName       string  `json:"group_name,omitempty"`
+	TechLevel       int     `json:"tech_level,omitempty"`
+	UnitCost        float64 `json:"unit_cost"`
+	TotalCost       float64 `json:"total_cost"`
+	SellP5          float64 `json:"sell_p5"`
+	BuyMax          float64 `json:"buy_max"`
+	NetSell         float64 `json:"net_sell"`
+	MarginPct       float64 `json:"margin_pct"`
+	ROIPct          float64 `json:"roi_pct"`
+	ProfitPerJob    float64 `json:"profit_per_job"`
+	Capital         float64 `json:"capital"`
+	ISKPerHour      float64 `json:"isk_per_hour"`
+	Confidence      float64 `json:"confidence"`
+	PricedInputs    int     `json:"priced_inputs"`
+	TotalInputs     int     `json:"total_inputs"`
+	SellVolume      int64   `json:"sell_volume"`
+	BuyVolume       int64   `json:"buy_volume"`
+	LiquidityScore  float64 `json:"liquidity_score"`
+	ComputedAt      string  `json:"computed_at,omitempty"`
 }
 
 // ListIndustryOpportunities returns the stored ranking ordered by sort field.
@@ -343,11 +349,14 @@ func (d *Database) ListIndustryOpportunities(ctx context.Context, regionID int, 
 		col = "isk_per_hour"
 	case "confidence":
 		col = "confidence"
+	case "liquidity", "liquidity_score":
+		col = "liquidity_score"
 	case "margin":
 		col = "margin_pct"
 	}
 	q := `SELECT o.type_id, o.blueprint_type_id, o.activity, o.type_name, o.unit_cost, o.total_cost, o.sell_p5, o.buy_max, o.net_sell,
 		o.margin_pct, o.roi_pct, o.profit_per_job, o.capital, o.isk_per_hour, o.confidence, o.priced_inputs, o.total_inputs, o.computed_at,
+		o.sell_volume, o.buy_volume, o.liquidity_score,
 		COALESCE(t.category_id,0), COALESCE(t.category_name,''), COALESCE(t.group_name,''), COALESCE(t.tech_level,0)
 		FROM industry_opportunities o LEFT JOIN sde_types t ON t.type_id=o.type_id
 		WHERE o.region_id=? AND o.profile_id=? AND (? = '' OR t.category_name = ?) ORDER BY o.` + col + ` DESC LIMIT ?`
@@ -361,7 +370,8 @@ func (d *Database) ListIndustryOpportunities(ctx context.Context, regionID int, 
 		var r IndustryOpportunity
 		if err := rows.Scan(&r.TypeID, &r.BlueprintTypeID, &r.Activity, &r.TypeName, &r.UnitCost, &r.TotalCost,
 			&r.SellP5, &r.BuyMax, &r.NetSell, &r.MarginPct, &r.ROIPct, &r.ProfitPerJob, &r.Capital, &r.ISKPerHour,
-			&r.Confidence, &r.PricedInputs, &r.TotalInputs, &r.ComputedAt, &r.CategoryID, &r.CategoryName, &r.GroupName, &r.TechLevel); err != nil {
+			&r.Confidence, &r.PricedInputs, &r.TotalInputs, &r.ComputedAt, &r.SellVolume, &r.BuyVolume, &r.LiquidityScore,
+			&r.CategoryID, &r.CategoryName, &r.GroupName, &r.TechLevel); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

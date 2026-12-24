@@ -75,6 +75,13 @@ type Config struct {
 	SDEDir     string // EDEN_SDE_DIR, local ZIP or extracted directory (takes precedence over URL)
 	SDECache   string // EDEN_SDE_CACHE, downloaded archive cache path
 
+	// Combat & Battle Intelligence.
+	DisableCombat      bool          // EDEN_NO_COMBAT=1 disables the combat import/rollup job
+	CombatInterval     time.Duration // EDEN_COMBAT_INTERVAL (default 1h)
+	CombatImportLimit  int           // EDEN_COMBAT_IMPORT_LIMIT, max killmails per import job (default 2000)
+	CombatRefreshDays  int           // EDEN_COMBAT_REFRESH_DAYS, recent battles revalued per run (default 45)
+	CombatRefreshLimit int           // EDEN_COMBAT_REFRESH_LIMIT, battles revalued per run (default 50)
+
 	// loadErr records malformed environment values so Validate fails instead of
 	// silently falling back to defaults.
 	loadErr error
@@ -135,6 +142,12 @@ func Load() *Config {
 		SDEURL:     strings.TrimSpace(l.str("EDEN_SDE_URL", "https://data.everef.net/ccp/sde/eve-online-static-data-latest-jsonl.zip")),
 		SDEDir:     strings.TrimSpace(l.str("EDEN_SDE_DIR", "")),
 		SDECache:   strings.TrimSpace(l.str("EDEN_SDE_CACHE", "")),
+
+		DisableCombat:      l.boolean("EDEN_NO_COMBAT"),
+		CombatInterval:     l.duration("EDEN_COMBAT_INTERVAL", time.Hour),
+		CombatImportLimit:  l.integer("EDEN_COMBAT_IMPORT_LIMIT", 2000),
+		CombatRefreshDays:  l.integer("EDEN_COMBAT_REFRESH_DAYS", 45),
+		CombatRefreshLimit: l.integer("EDEN_COMBAT_REFRESH_LIMIT", 50),
 	}
 	if len(l.errs) > 0 {
 		c.loadErr = fmt.Errorf("%s", strings.Join(l.errs, "; "))
@@ -302,6 +315,15 @@ func (c *Config) Validate() error {
 	}
 	if c.ZkillLimit < 0 {
 		return fmt.Errorf("EDEN_ZKILL_LIMIT must be zero or greater")
+	}
+	if c.CombatInterval < 0 {
+		return fmt.Errorf("EDEN_COMBAT_INTERVAL must be zero or greater")
+	}
+	if c.CombatImportLimit < 1 || c.CombatImportLimit > 10000 {
+		return fmt.Errorf("EDEN_COMBAT_IMPORT_LIMIT must be between 1 and 10000")
+	}
+	if c.CombatRefreshDays < 0 || c.CombatRefreshLimit < 0 {
+		return fmt.Errorf("EDEN_COMBAT_REFRESH_DAYS and EDEN_COMBAT_REFRESH_LIMIT must be zero or greater")
 	}
 	if strings.TrimSpace(c.UserAgent) == "" {
 		return fmt.Errorf("EDEN_USER_AGENT must not be empty")

@@ -5,6 +5,7 @@ import { useApi, usePersistentState, useRegions } from '../hooks.js'
 import { ago, isk, monthLabel, num } from '../format.js'
 import { Card, ChartTooltip, Delta, ErrorBox, Loading, SortTable, SpacePill, Stat, TypeLink } from '../components/ui.jsx'
 import PeriodSelect from '../components/PeriodSelect.jsx'
+import { RegionCombatPanel } from './combat/shared.jsx'
 import { m3, periodWord, share, units } from '../trade.js'
 
 export default function Region() {
@@ -55,6 +56,7 @@ export default function Region() {
           <Stat label="Share of ISK supply" value={share(tr?.isk, supply)} sub={merTrade ? `MER trade value ${isk(merTrade)}` : 'MER money supply'} />
         </div>
       </Card>
+      <RegionCombatPanel regionId={id} compact />
       <Card
         title="Industry in this region"
         subtitle="Local system cost indices for manufacturing, reactions and invention, plus the region's top direct-cost build margins."

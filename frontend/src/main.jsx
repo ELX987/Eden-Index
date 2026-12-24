@@ -36,6 +36,11 @@ const IndustryCalculator = lazy(() => import('./pages/industry/Calculator.jsx'))
 const IndustryOpportunities = lazy(() => import('./pages/industry/Opportunities.jsx'))
 const IndustryBlueprints = lazy(() => import('./pages/industry/Blueprints.jsx'))
 const IndustryPlans = lazy(() => import('./pages/industry/Plans.jsx'))
+const CombatOverview = lazy(() => import('./pages/combat/Overview.jsx'))
+const CombatBattles = lazy(() => import('./pages/combat/Battles.jsx'))
+const CombatBattle = lazy(() => import('./pages/combat/Battle.jsx'))
+const CombatImport = lazy(() => import('./pages/combat/Import.jsx'))
+const CombatSystem = lazy(() => import('./pages/combat/System.jsx'))
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
@@ -77,6 +82,11 @@ createRoot(document.getElementById('root')).render(
           <Route path="industry/opportunities" element={<IndustryOpportunities />} />
           <Route path="industry/blueprints" element={<IndustryBlueprints />} />
           <Route path="industry/plans" element={<IndustryPlans />} />
+          <Route path="combat" element={<CombatOverview />} />
+          <Route path="combat/battles" element={<CombatBattles />} />
+          <Route path="combat/battles/:id" element={<CombatBattle />} />
+          <Route path="combat/import" element={<CombatImport />} />
+          <Route path="combat/systems/:id" element={<CombatSystem />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

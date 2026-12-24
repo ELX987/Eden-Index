@@ -38,7 +38,7 @@ export default function ContractOpportunities() {
       <div className="page-head">
         <div>
           <h1>Contract opportunities</h1>
-          <p>Item exchanges and auctions whose items are worth more at Jita than the asking price, after sales tax{params.mode === 'list' ? ' and broker fee' : ''}. Time to sell assumes you capture a fifth of Jita&apos;s daily volume; “Profit @1σ” subtracts a one-sigma price drop over that time.</p>
+          <p>Item exchanges and auctions whose items are worth more at Jita than the asking price, after sales tax{params.mode === 'list' ? ' and broker fee' : ''}. Time to sell assumes you capture a fifth of Jita&apos;s daily volume; “Profit @1σ” subtracts a one-sigma price drop over that time. Canonical Jita value excludes blueprint copies; modelled BPC value, when available, is shown separately and is not a market quote.</p>
         </div>
         <a className="btn-link" href={csvUrl('/contracts/opportunities', query)} download>Export CSV</a>
       </div>
@@ -65,6 +65,11 @@ export default function ContractOpportunities() {
           <button type="button" className="ghost" onClick={() => setF(DEFAULTS)}>Reset</button>
         </div>
         <div style={{ marginTop: 12 }}><ParamsBar params={params} onChange={setParams} /></div>
+        {rows.some((o) => o?.bpc_modelled_value != null) && (
+          <div className="small muted" style={{ marginTop: 8 }}>
+            BPC modelled values and with-BPC totals are modelled estimates shown in extra columns; they are excluded from the canonical Jita value and are not market quotes.
+          </div>
+        )}
       </Card>
 
       <ErrorBox error={opp.error} />

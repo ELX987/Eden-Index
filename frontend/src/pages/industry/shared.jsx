@@ -1,7 +1,16 @@
 // oxlint-disable react/only-export-components -- shared presentation helpers for industry pages
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import '../../industry-extra.css'
 import { isk, pct } from '../../format.js'
 import { Card, ErrorBox, Loading, Seg, TypeLink } from '../../components/ui.jsx'
+import {
+  collectExpandableKeys,
+  costTreeKey,
+  costTreeSummary,
+  flattenCostTree,
+  formatM3,
+} from './industryLogic.js'
 
 export function Confidence({ value }) {
   const v = Math.max(0, Math.min(100, value ?? 0))
@@ -120,43 +129,148 @@ export function BottleneckTable({ rows }) {
   )
 }
 
-function TreeNode({ node, depth = 0 }) {
-  const hasChildren = node.children?.length > 0
-  const row = (
-    <tr>
-      <td className="name" style={{ paddingLeft: 8 + depth * 18 }}>
-        {hasChildren && <span className="tree-arrow" aria-hidden="true">▾</span>}
-        <TypeLink id={node.type_id} name={node.type_name} size={18} />
-      </td>
-      <td>{node.decision === 'build' ? `${node.activity || 'build'}` : 'buy'}</td>
-      <td className="num">{node.quantity?.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
-      <td className="num">{isk(node.unit_cost, 2)}</td>
-      <td className="num">{isk(node.total_cost)}</td>
-      <td className="num">{node.share_pct?.toFixed(1)}%</td>
-      <td>{node.priced ? (node.thin ? <span className="pill">thin</span> : <span className="pill good">priced</span>) : <span className="pill bad">unpriced</span>}</td>
-    </tr>
-  )
-  return (
-    <>
-      <tr className={node.decision === 'build' ? 'row-build' : ''}>{row.props.children}</tr>
-      {hasChildren && node.children.map((ch, i) => <TreeNode key={`${ch.type_id}-${i}`} node={ch} depth={depth + 1} />)}
-    </>
-  )
+function chainAlternativeText(node) {
+  const parts = []
+  if (node.alternative_decision) {
+    const label = node.alternative_decision === 'build' ? 'build alternative' : 'buy alternative'
+    parts.push(node.alternative_cost != null ? `${label}: ${isk(node.alternative_cost, 2)}` : label)
+  } else if (node.alternative_cost != null) {
+    parts.push(`alternative: ${isk(node.alternative_cost, 2)}`)
+  }
+  const sav = Number(node.savings)
+  if (Number.isFinite(sav) && sav !== 0) {
+    parts.push(sav > 0 ? `save ${isk(sav)}` : `extra ${isk(-sav)}`)
+  }
+  return parts.length ? parts.join(' · ') : '—'
 }
 
-export function CostTree({ tree }) {
-  if (!tree) return null
+function chainCostDetail(node) {
+  const parts = []
+  if (node.materials_unit != null) parts.push(`mat ${isk(node.materials_unit, 2)}`)
+  if (node.job_fee_unit != null) parts.push(`job ${isk(node.job_fee_unit, 2)}`)
+  if (node.invention_unit != null && node.invention_unit > 0) parts.push(`inv ${isk(node.invention_unit, 2)}`)
+  if (node.volume_m3 != null) parts.push(`vol ${formatM3(node.volume_m3)}`)
+  if (node.priced_children != null && node.total_children != null) parts.push(`${node.priced_children}/${node.total_children} priced`)
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+const CHAIN_ROOT_KEY = costTreeKey('', 0)
+
+export function ChainExplorer({ tree }) {
+  const [expanded, setExpanded] = useState(() => new Set(tree ? [CHAIN_ROOT_KEY] : []))
+  const [query, setQuery] = useState('')
+  const [buildOnly, setBuildOnly] = useState(false)
+  const rows = useMemo(
+    () => flattenCostTree(tree, { expanded, query, buildOnly }),
+    [tree, expanded, query, buildOnly],
+  )
+  const summary = useMemo(() => costTreeSummary(tree), [tree])
+  const searching = query.trim().length > 0
+  const toggle = (key) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const expandAll = () => setExpanded(new Set(collectExpandableKeys(tree, { buildOnly })))
+  const collapseAll = () => setExpanded(new Set())
+  if (!tree) return <div className="small muted">No production tree returned for this recipe.</div>
+
   return (
-    <div className="table-wrap ind-tree">
-      <table>
-        <thead>
-          <tr><th>Type</th><th>Decision</th><th className="num">Qty</th><th className="num">Unit cost</th><th className="num">Total</th><th className="num">Share</th><th>Price</th></tr>
-        </thead>
-        <tbody>
-          <TreeNode node={tree} />
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div className="ind-chain-toolbar">
+        <label className="field ind-chain-filter">Filter
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Name, decision, source…"
+            aria-label="Filter production tree"
+          />
+        </label>
+        <label className="ind-chain-check">
+          <input type="checkbox" checked={buildOnly} onChange={(e) => setBuildOnly(e.target.checked)} />
+          Build path only
+        </label>
+        <button type="button" className="ghost small" onClick={expandAll}>Expand all</button>
+        <button type="button" className="ghost small" onClick={collapseAll}>Collapse all</button>
+        {searching && <span className="small muted">{rows.length} visible</span>}
+      </div>
+      <div className="ind-chain-summary" role="status">
+        <span>Nodes <b>{summary.nodes}</b></span>
+        <span>Build <b>{summary.buildNodes}</b></span>
+        <span>Buy <b>{summary.buyNodes}</b></span>
+        {summary.buildSavings > 0 && <span>Modelled savings <b>{isk(summary.buildSavings)}</b></span>}
+        {summary.unpriced > 0 && <span>Unpriced <b>{summary.unpriced}</b></span>}
+      </div>
+      <div className="ind-chain-wrap">
+        <div className="ind-chain-head" aria-hidden="true">
+          <span>Item</span>
+          <span>Decision</span>
+          <span className="num">Qty</span>
+          <span className="num">Unit cost</span>
+          <span className="num">Total</span>
+          <span className="num">Share</span>
+          <span>Alternative</span>
+          <span>Price</span>
+          <span>Confidence</span>
+          <span>Cost detail</span>
+        </div>
+        <ul className="ind-chain-tree" role="tree" aria-label="Production cost tree">
+          {rows.map((r) => {
+            const node = r.node
+            const isBuild = node.decision === 'build'
+            const source = node.price_source || node.source
+            return (
+              <li
+                key={r.key}
+                role="treeitem"
+                aria-level={r.depth + 1}
+                aria-expanded={r.hasChildren ? r.expanded : undefined}
+                aria-selected={false}
+                className={`ind-chain-item${isBuild ? ' is-build' : ''}${r.match ? ' is-match' : ''}`}
+              >
+                <div className="ind-chain-row">
+                  <div className="ind-chain-name" style={{ paddingLeft: r.depth * 16 }}>
+                    {r.hasChildren ? (
+                      <button
+                        type="button"
+                        className="ind-chain-toggle"
+                        aria-expanded={r.expanded}
+                        aria-label={`${r.expanded ? 'Collapse' : 'Expand'} ${node.type_name ?? 'node'}`}
+                        disabled={searching}
+                        title={searching ? 'Clear the filter to collapse branches' : undefined}
+                        onClick={() => toggle(r.key)}
+                      >
+                        <span aria-hidden="true">{r.expanded ? '▾' : '▸'}</span>
+                      </button>
+                    ) : <span className="ind-chain-toggle-spacer" aria-hidden="true" />}
+                    <TypeLink id={node.type_id} name={node.type_name || `#${node.type_id}`} size={18} />
+                    {searching && r.match && <span className="pill ind-match-pill">match</span>}
+                  </div>
+                  <div><span className={`pill ${isBuild ? 'build' : ''}`} title={isBuild && node.activity ? `activity: ${node.activity}` : undefined}>{isBuild ? 'build' : (node.decision || 'buy')}</span></div>
+                  <div className="num">{node.quantity?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? '—'}</div>
+                  <div className="num">{isk(node.unit_cost, 2)}</div>
+                  <div className="num">{isk(node.total_cost)}</div>
+                  <div className="num">{node.share_pct != null ? `${node.share_pct.toFixed(1)}%` : '—'}</div>
+                  <div className="small muted ind-chain-alt">{chainAlternativeText(node)}</div>
+                  <div className="ind-chain-source">
+                    {node.priced === false ? <span className="pill failed">unpriced</span> : node.thin ? <span className="pill partial">thin</span> : node.priced === true ? <span className="pill ok">priced</span> : null}
+                    {source && <span className="small muted">{source}</span>}
+                    {node.priced === undefined && !source && <span className="muted">—</span>}
+                  </div>
+                  <div>{node.confidence != null ? <Confidence value={node.confidence} /> : <span className="muted">—</span>}</div>
+                  <div className="small muted ind-chain-meta">{chainCostDetail(node)}</div>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+        {rows.length === 0 && <div className="ind-chain-empty">No tree nodes match “{query}”.</div>}
+      </div>
+    </>
   )
 }
 

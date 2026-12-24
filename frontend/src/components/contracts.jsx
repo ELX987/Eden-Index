@@ -1,6 +1,7 @@
 // Shared building blocks for contract mode.
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
+import '../industry-extra.css'
 import { short, useContractConfig } from '../contracts.js'
 import { useRegions } from '../hooks.js'
 import { CONTRACT_TYPES, hoursLeft, isk, ttl } from '../format.js'
@@ -60,7 +61,7 @@ const TAG_HELP = {
   NO_HISTORY: 'Less than half of the value has Jita trade history yet',
   NEEDS_HAULING: 'The contract is outside The Forge; items must be hauled to Jita',
   WANTS_ITEMS: 'The issuer also asks for items; their value is added to the cost',
-  BPC: 'Blueprint copies have no market price and are excluded',
+  BPC: 'Blueprint copies have no market price; canonical value excludes them. Modelled BPC value, when available, is shown separately',
   POSSIBLE_BAIT: 'Scam keywords in the title or a margin too good to be true',
   SINGLETON_ITEM: 'Assembled / singleton items',
   LOW_CONFIDENCE: 'Some items have no Jita price',
@@ -112,15 +113,51 @@ export function ContractName({ o }) {
 
 
 // opportunityColumns are the columns of item/auction opportunity tables.
-function opportunityColumns({ compact = false, serverSortMap = null } = {}) {
+function opportunityColumns({ compact = false, serverSortMap = null, hasBpc = false, hasWithBpc = false } = {}) {
   const cols = [
     { key: 'name', label: 'Contract', value: (o) => o.top_type_name ?? '', render: (o) => <ContractName o={o} />, className: 'name' },
     { key: 'region_name', label: 'Region' },
     { key: 'type', label: 'Type', render: (o) => CONTRACT_TYPES[o.type] ?? o.type },
     { key: 'cost', label: 'Cost', num: true, render: (o) => <Price value={o.cost} /> },
     { key: 'value', label: 'Jita value', num: true, render: (o) => <Price value={o.value} /> },
+    ...(hasBpc ? [{
+      key: 'bpc_modelled_value',
+      label: 'BPC modelled',
+      num: true,
+      title: 'Modelled value of blueprint copies in this contract; canonical Jita value excludes BPCs',
+      render: (o) => (o.bpc_modelled_value != null ? (
+        <span className="ind-bpc-value" title="Modelled BPC value, not a market quote">
+          <span>{isk(o.bpc_modelled_value)}<span className="ind-bpc-badge">modelled</span></span>
+        </span>
+      ) : '—'),
+    }] : []),
     { key: 'net_profit', label: 'Net profit', num: true, render: (o) => <span style={{ color: o.net_profit > 0 ? 'var(--good)' : o.net_profit < 0 ? 'var(--bad)' : undefined }}>{isk(o.net_profit)}</span> },
     { key: 'margin_pct', label: 'Margin', num: true, render: (o) => <Delta value={o.margin_pct} goodUp /> },
+    ...(hasWithBpc && !compact ? [
+      {
+        key: 'value_sell_with_bpc',
+        label: 'Value incl. BPC',
+        num: true,
+        title: 'Jita value including modelled BPC value; modelled, not market-priced',
+        render: (o) => (o.value_sell_with_bpc != null ? <Price value={o.value_sell_with_bpc} /> : '—'),
+      },
+      {
+        key: 'net_profit_with_bpc',
+        label: 'Profit incl. BPC',
+        num: true,
+        title: 'Net profit including modelled BPC value',
+        render: (o) => (o.net_profit_with_bpc != null ? (
+          <span style={{ color: o.net_profit_with_bpc > 0 ? 'var(--good)' : o.net_profit_with_bpc < 0 ? 'var(--bad)' : undefined }}>{isk(o.net_profit_with_bpc)}</span>
+        ) : '—'),
+      },
+      {
+        key: 'margin_pct_with_bpc',
+        label: 'Margin incl. BPC',
+        num: true,
+        title: 'Margin including modelled BPC value',
+        render: (o) => (o.margin_pct_with_bpc != null ? <Delta value={o.margin_pct_with_bpc} goodUp /> : '—'),
+      },
+    ] : []),
     { key: 'ttl_days', label: 'Time to sell', num: true, title: 'Days to sell everything at Jita (slowest material item)', render: (o) => ttl(o.ttl_days) },
     { key: 'profit_1sigma', label: 'Profit @1σ', num: true, title: 'Net profit after a one-sigma adverse price move while liquidating', render: (o) => isk(o.profit_1sigma) },
     { key: 'risk', label: 'Risk', num: true, render: (o) => <Meter value={o.risk} invert title={o.warnings?.join('\n')} /> },
@@ -128,15 +165,26 @@ function opportunityColumns({ compact = false, serverSortMap = null } = {}) {
     { key: 'hours_left', label: 'Expires', num: true, render: (o) => hoursLeft(o.hours_left) },
     { key: 'tags', label: 'Tags', sortable: false, render: (o) => <Tags tags={o.tags} max={compact ? 2 : 4} /> },
   ]
-  const filtered = compact ? cols.filter((c) => !['type', 'profit_1sigma', 'hours_left'].includes(c.key)) : cols
-  return serverSortMap ? filtered.map((c) => ({ ...c, sortable: Boolean(serverSortMap[c.key]) })) : filtered
+  const hiddenInCompact = ['type', 'profit_1sigma', 'hours_left']
+  if (compact) {
+    const filtered = cols.filter((c) => !hiddenInCompact.includes(c.key) && !['value_sell_with_bpc', 'net_profit_with_bpc', 'margin_pct_with_bpc'].includes(c.key))
+    return serverSortMap ? filtered.map((c) => ({ ...c, sortable: Boolean(serverSortMap[c.key]) })) : filtered
+  }
+  return serverSortMap ? cols.map((c) => ({ ...c, sortable: Boolean(serverSortMap[c.key]) })) : cols
 }
 
 export function OpportunityTable({ rows, compact, pageSize = 50, initialSort = 'score', sortKey, sortDir, onSortChange, serverSortMap }) {
+  const list = rows ?? []
+  const hasBpc = list.some((o) => o?.bpc_modelled_value != null)
+  const hasWithBpc = list.some((o) => o?.value_sell_with_bpc != null || o?.net_profit_with_bpc != null || o?.margin_pct_with_bpc != null)
+  const columns = useMemo(
+    () => opportunityColumns({ compact, serverSortMap, hasBpc, hasWithBpc }),
+    [compact, serverSortMap, hasBpc, hasWithBpc],
+  )
   return (
-    <SortTable rows={rows ?? []} rowKey={(o) => o.contract_id} initialSort={initialSort} pageSize={pageSize}
+    <SortTable rows={list} rowKey={(o) => o.contract_id} initialSort={initialSort} pageSize={pageSize}
       sortKey={sortKey} sortDir={sortDir} onSortChange={onSortChange} disableLocalSort={Boolean(serverSortMap)}
-      columns={opportunityColumns({ compact, serverSortMap })} filterKey={(o) => `${o.top_type_name} ${o.title} ${o.region_name}`}
+      columns={columns} filterKey={(o) => `${o.top_type_name} ${o.title} ${o.region_name}`}
       filterPlaceholder="Filter by item, title or region…" empty="No contracts match these filters." />
   )
 }

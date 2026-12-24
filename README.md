@@ -6,8 +6,8 @@ a market** — empire space, NPC and sovereign nullsec, Pochven, Zarzakh,
 wormhole space and CCP's global PLEX market — plus public contracts, the
 Monthly Economic Report, the EVE static data export (SDE), Zkillboard and its
 own long-term order-book snapshots. It compares prices across regions and
-month over month, values contracts and industry, and serves a React UI and
-JSON/CSV API from one Go process.
+month over month, values contracts, industry and battles, and serves a React UI
+and JSON/CSV API from one Go process.
 
 ![stack](https://img.shields.io/badge/backend-Go-00ADD8) ![stack](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61DAFB) ![db](https://img.shields.io/badge/db-SQLite%20%7C%20PostgreSQL-336791)
 
@@ -49,17 +49,53 @@ assumptions and limitations.
 | Page / place | What it does |
 |---|---|
 | **Industry Overview** (`/industry`) | SDE/system-index freshness, top margin/ROI/profit opportunities, best-ROI summary and navigation to the tools. Shows a clear gate until the SDE has been imported. |
-| **Cost Calculator** (`/industry/calculator`, `/industry/calculator/:typeId`) | Item search, profile/override controls, saved and shareable custom profiles, direct or recursive build-vs-buy cost tree, material/time/fee/invention breakdown, margin/ROI/ISK-per-hour, confidence, warnings, bottlenecks and price sources. |
-| **Margins & Opportunities** (`/industry/opportunities`) | Ranked margins, ROI and profit for regularly buildable items (T1/T2/T3 ships, T1/T2 modules/charges/drones/fighters/rigs, T3 subsystems, components, reaction products and structures) with faction/event/deadspace/officer/storyline items excluded; category filter, CSV export, recompute and calculator links. |
-| **Blueprints & BPCs** (`/industry/blueprints`) | Blueprint search/details, copy (BPC) valuation with ME/TE, runs, research premium and replacement-cost cap, and invention information. |
-| **Production Plans** (`/industry/plans`) | Browser-side planning UI: stateless plan API response with build time, job count (SDE max runs), material shopping list, budget/deadline checks and warnings; optional ME/TE overrides; CSV/JSON export and locally saved plans stay in browser localStorage only. |
+| **Cost Calculator** (`/industry/calculator`, `/industry/calculator/:typeId`) | Item search, profile/override controls, saved/shareable/importable custom profiles, direct or recursive build-vs-buy **Chain Explorer** (collapsible tree with build/buy alternatives, savings, confidence and per-node cost details), material/time/fee/invention breakdown, margin/ROI/ISK-per-hour, confidence, warnings, bottlenecks, price sources, **regional sourcing & build-location comparison** (input sourcing across hubs, freight, candidate systems), and forecast cost bands. |
+| **Margins & Opportunities** (`/industry/opportunities`) | Ranked margins, ROI and profit for regularly buildable items (T1/T2/T3 ships, T1/T2 modules/charges/drones/fighters/rigs, T3 subsystems, components, reaction products and structures) with faction/event/deadspace/officer/storyline items excluded; category/profile/region filters, liquidity score and order-book depth, URL-synced views, CSV export, recompute and calculator links. |
+| **Blueprints & BPCs** (`/industry/blueprints`) | Blueprint search/details, copy (BPC) valuation with ME/TE, runs, research premium and replacement-cost cap, copy assumptions/limits, and invention information; links to cost the product and start a production plan. |
+| **Production Plans** (`/industry/plans`) | Browser-side planning UI: stateless plan API response with build time, job count (SDE max runs), material shopping list with packaged volumes, hauling trips/freight estimate, budget/deadline checks and warnings; optional ME/TE and cargo/freight overrides; JSON import, share links, CSV/JSON export and locally saved plans stay in browser localStorage only. |
 | **Item page build card** | Compact cost/margin/time summary for manufacturable items with a link to the full calculator. |
+
+The calculator also shows forecast cost bands derived by propagating stored
+input price predictions through the recipe tree (80% and 95% intervals), skill
+time bonuses from SDE attribute 1982 with a profile `required_skill_level`
+assumption, and warnings for unmet blueprint skill prerequisites. Contract
+pages show a separately labelled **modelled BPC value** (with confidence and
+research premium) without folding it into canonical market value. See
+[docs/methodology-industry.md](docs/methodology-industry.md) for formulas.
 
 Industry data requires the `sde` job (`go run ./cmd -run sde`). The `industry`
 job (`go run ./cmd -run industry`) refreshes ESI system cost indices and stored
 rankings. Schema tables: `sde_types`, `sde_imports`, `industry_recipe`,
 `industry_recipe_input`, `industry_recipe_skill`, `industry_system_index`,
 `industry_opportunities`.
+
+### Combat & Battle Intelligence
+
+Combat Intelligence imports public killmails (via ESI/Zkillboard references or
+manual ESI-format JSON / `killmail_id,hash` CSV), deduplicates them into
+canonical battles, values hulls and items against Eden Index's own regional
+order-book snapshots, and scores each fight's regional economic impact with
+every component exposed. See
+[docs/methodology-combat.md](docs/methodology-combat.md) for sources,
+valuation cascade, insurance assumption, deduplication, impact formula and
+limitations.
+
+| Page / place | What it does |
+|---|---|
+| **Combat Overview** (`/combat`) | Battle KPIs, recent battles, top regions by destruction, recent import jobs and status, insurance freshness and rollup state. |
+| **Battles** (`/combat/battles`) | Filter/sort/paginate battles by region, system, date, source, value, impact, confidence, ship class or item; URL-synced filters and summary totals. |
+| **Battle detail** (`/combat/battles/:id`) | Timeline, paginated killmails with exploded items and attackers, ship/item breakdowns, participants, versioned valuation and basis mix, insurance bounds, coverage/lag confidence, impact components and regional context; revalue, CSV/JSON export and provenance. |
+| **Battle Import** (`/combat/import`) | Queue an import from ESI/Zkillboard URLs or `id:hash` references, ESI-format killmail JSON or a `killmail_id,hash` CSV; shows live job status, warnings and result links. |
+| **Region combat** | A compact combat panel on every Region page (KPIs, destruction trend, top systems/hulls, recent battles) backed by the regional combat endpoint. |
+| **System combat** (`/combat/systems/:id`) | System-level battle history, summary KPIs, top hulls and recent killmails; linked from System Threat and region/battle views. |
+| **Item battle losses** | Recent imported battles in which an item was lost, shown on the Item page. |
+
+Combat data is populated on demand through Battle Import; the scheduled
+`combat` job refreshes insurance prices, processes queued imports left by a
+restart, rebuilds regional rollups/baselines and revalues recent battles. Schema
+tables: `battles`, `battle_killmails`, `killmail_items`, `battle_participants`,
+`battle_valuations`, `battle_impact`, `combat_region_daily`, `combat_baselines`,
+`combat_import_jobs`, `combat_raw_payloads`, `insurance_prices`.
 
 ### Contract mode
 
@@ -194,10 +230,11 @@ Run from `backend/` (or use `go -C backend`):
 go run ./cmd -run static      # one job and exit
 go run ./cmd -run sde         # download/import EVE SDE recipe graph
 go run ./cmd -run industry    # refresh ESI system indices + stored rankings
+go run ./cmd -run combat      # insurance refresh, queued imports, rollups, recent revaluation
 go run ./cmd -run mer         # import local/remote Monthly Economic Reports
 go run ./cmd -run contracts   # scan public contracts
 # jobs: static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|
-#       prediction|vulnerability|zkill|sde|industry
+#       prediction|vulnerability|zkill|sde|industry|combat
 go run ./cmd -print-schema postgres   # print SQL schema (matches database/schema.sql)
 ```
 
@@ -224,6 +261,7 @@ Scheduled jobs (in-process; all wait for the first successful `static` load;
 | `zkill` | 24h | Top systems Zkillboard enrichment (`EDEN_NO_ZKILL` or limit 0 disables). |
 | `sde` | 168h | SDE JSONL/zip import into Industry recipe tables (`EDEN_NO_SDE` disables). |
 | `industry` | 24h | ESI system cost indices and stored rankings (`npc-max`, `engineering-t2` for The Forge by default). |
+| `combat` | 1h | ESI insurance refresh (when stale), queued battle imports, regional rollups/baselines and bounded recent-battle revaluation (`EDEN_NO_COMBAT` disables). |
 
 Run a single job with `go run ./cmd -run <job>` (for example `-run sde` or
 `-run industry`); see [docs/OPERATIONS.md](docs/OPERATIONS.md) for cadence,
@@ -262,6 +300,8 @@ comments. Selected defaults:
 | `EDEN_NO_ZKILL` · `EDEN_ZKILL_BASE` · `EDEN_ZKILL_RPS` · `EDEN_ZKILL_LIMIT` | `1` rps / `300` | Zkillboard enrichment toggle/base/rate/limit (`0` limit disables). |
 | `EDEN_NO_SDE` | *(empty)* | `1` disables the SDE recipe importer (existing data still served). |
 | `EDEN_SDE_URL` | EVE Ref SDE JSONL mirror | `https://data.everef.net/ccp/sde/eve-online-static-data-latest-jsonl.zip` |
+| `EDEN_NO_COMBAT` · `EDEN_COMBAT_INTERVAL` · `EDEN_COMBAT_IMPORT_LIMIT` | interval `1h` / limit `2000` | Enable/disable the scheduled combat job, its interval, and maximum killmails per import job. |
+| `EDEN_COMBAT_REFRESH_DAYS` · `EDEN_COMBAT_REFRESH_LIMIT` | `45` · `50` | Recent-battle revaluation lookback window and per-run battle cap. |
 | `EDEN_SDE_DIR` | *(empty)* | Local SDE `.zip` or extracted directory; takes precedence over `EDEN_SDE_URL`. |
 | `EDEN_SDE_CACHE` | OS temp dir | Downloaded archive cache path (default `eden-index-sde-latest.jsonl.zip` in temp). |
 | `EDEN_NO_INGEST` | *(empty)* | `1` = API only, no background jobs. |
@@ -327,9 +367,26 @@ noted; add `format=csv` to `groups/{id}`, `market`, `types/{id}/compare`,
 | `POST /api/v1/industry/cost` · `POST /api/v1/industry/tree` | Cost/margin/time/breakdown result (includes cost tree) · cost tree view; body ≤16 KB with type id, quantity and overrides. |
 | `GET /api/v1/industry/margin?region=&profile=&sort=&limit=&recompute=` | Stored ranked margins/ROI/profit, or recompute on demand. |
 | `GET /api/v1/industry/history?type_id=&region=&profile=&days=&...` | Daily build-cost/margin history from stored snapshots. |
-| `GET /api/v1/industry/forecast?type_id=&region=&profile=&horizon=&...` | Current build cost plus stored price prediction and ±20% input sensitivities. |
-| `POST /api/v1/industry/plan` | Production plan with jobs, shopping list, time, budget/deadline checks. |
+| `GET /api/v1/industry/forecast?type_id=&region=&profile=&horizon=&...` | Current build cost, propagated input-price forecast cost bands (80%/95%), predicted margin/ROI/profit and ±20% input sensitivities. |
+| `GET /api/v1/industry/sourcing?type_id=&region=&profile=&mode=&...` | Input sourcing across hub regions (freight-adjusted, landed cost, recommended source), candidate build locations ranked by margin/cost, and logistics volume/trip estimate. |
+| `POST /api/v1/industry/plan` | Production plan with jobs, shopping list with volumes, hauling trips/freight estimate, time, budget/deadline checks. |
 | `GET /api/v1/industry/blueprints/{blueprint_type_id}/bpc-value?...` | Blueprint-copy valuation with ME/TE, runs, research premium and replacement cap. |
+
+### Combat & Battle Intelligence
+
+| Endpoint | Description |
+|---|---|
+| `POST /api/v1/battles/import` | Queue an async import (references, manual killmail payloads, or CSV; ≤512 KiB body, bounded killmail count). Returns the job. |
+| `GET /api/v1/battles/import/{job_id}` | Import job status/progress/warnings and result battle id. |
+| `GET /api/v1/battles?region=&system=&from=&to=&source=&min_value=&max_value=&min_impact=&max_impact=&min_confidence=&ship_class=&type_id=&skirmish=&q=&sort=&limit=&offset=` | Filtered/sorted battle list with summary totals. |
+| `GET /api/v1/battles/{id}` | Full battle detail: valuation, impact, timeline, breakdowns, participants, killmails, regional context, valuation history and provenance. |
+| `GET /api/v1/battles/{id}/killmails?sort=time\|value&order=&limit=&offset=` | Paginated killmails with exploded items and attackers. |
+| `GET /api/v1/battles/{id}/export?format=csv\|json` | Battle killmail summary CSV or full JSON export. |
+| `POST /api/v1/battles/{id}/revalue` | Recompute valuation and impact against current prices/insurance. |
+| `GET /api/v1/regions/{id}/combat?window=` | Regional combat summary, timeline, top systems/hulls and recent battles. |
+| `GET /api/v1/combat/systems/{id}?window=` | System combat context. |
+| `GET /api/v1/combat/overview?window=` | Combat workspace overview/KPIs, recent imports, insurance/rollup freshness. |
+| `GET /api/v1/killmails/{id}` | Single killmail with items, attackers and battle link. |
 
 **Admin** endpoints (`/api/v1/admin/...`) need the session cookie from
 `POST /api/v1/admin/login {username, password}` or the `EDEN_ADMIN_TOKEN`
@@ -353,10 +410,11 @@ frontend/src/
                               Appraisal, Status, Admin, About
   pages/contracts/            contract mode: Overview, Opportunities, Detail, Items, Liquidity, Couriers
   pages/industry/             Overview, Calculator, Opportunities, Blueprints, Plans (+ shared helpers)
+  pages/combat/               Overview, Battles, Battle, Import, System (+ shared helpers)
   components/                 Layout, search, tables, selectors, IndustryBuildCard, chart helpers
   local.js                    browser-only watchlist and price alerts (localStorage)
 database/schema.sql           PostgreSQL schema snapshot (auto-applied on startup)
-docs/                         OPERATIONS.md, methodology-industry.md, SECURITY-REVIEW.md, plans/
+docs/                         OPERATIONS.md, methodology-industry.md, methodology-combat.md, SECURITY-REVIEW.md, plans/
 .github/                      CI, Dependabot, issue/PR templates, CODEOWNERS
 MER/                          local MER reports (ignored; README tracked)
 ```
@@ -372,7 +430,10 @@ applied idempotently on startup for both SQLite and PostgreSQL. Key tables:
 `system_vulnerability`, `system_zkill`, `alerts`, `tracked_types`,
 `job_runs`, `ingest_errors`, and the Industry Intelligence tables: **`sde_types`, `sde_imports`, `industry_recipe`,
 `industry_recipe_input`, `industry_recipe_skill`, `industry_system_index`,
-`industry_opportunities`**.
+`industry_opportunities`, and the Combat & Battle Intelligence tables:
+**`battles`, `battle_killmails`, `killmail_items`, `battle_participants`,
+`battle_valuations`, `battle_impact`, `combat_region_daily`, `combat_baselines`,
+`combat_import_jobs`, `combat_raw_payloads`, `insurance_prices`**.
 
 ## Tests
 

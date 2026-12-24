@@ -9,6 +9,7 @@ import { Card, ChartTooltip, Delta, ErrorBox, Legend, Loading, Price, Seg, SortT
 import { toast } from '../toast.js'
 import { useWatchlist, watchlist } from '../local.js'
 import IndustryBuildCard from '../components/IndustryBuildCard.jsx'
+import { BattleTable } from './combat/shared.jsx'
 
 export default function Item() {
   const id = Number(useParams().id)
@@ -113,6 +114,7 @@ export default function Item() {
           </div>
           <ForecastCard id={id} region={refRegion} refName={refName} />
           <IndustryBuildCard id={id} />
+          <RecentBattleLosses id={id} />
           <HubTable c={c} />
           <RegionTable c={c} />
           <PriceByRegion c={c} />
@@ -156,6 +158,29 @@ function ForecastCard({ id, region = FORGE, refName = 'The Forge' }) {
         <Stat label="Best sell" value={isk(p.best_sell_price)} sub={p.best_sell_region_name || (p.best_sell_region_id ? `Region #${p.best_sell_region_id}` : 'no live regional data')} />
         <Stat label="Cross-region gap" value={<Delta value={p.cross_region_gap_pct} goodUp />} sub={<><Delta value={p.predicted_gap_pct} goodUp /> predicted</>} />
       </div>
+    </Card>
+  )
+}
+
+function RecentBattleLosses({ id }) {
+  const res = useApi((signal) => api.combat.battles({ type_id: id, limit: 5, sort: 'destroyed' }, signal), [id])
+  const rows = Array.isArray(res.data?.battles) ? res.data.battles : []
+  if (res.error && !res.data) return null
+  if (res.loading && !res.data) {
+    return <Card title="Recent battle losses"><Loading label="Loading battle losses…" /></Card>
+  }
+  return (
+    <Card
+      title="Recent battle losses"
+      subtitle="Imported battles where killmails lost this item, highest destroyed value first."
+      actions={<Link to={`/combat/battles?type_id=${id}`}>View battles →</Link>}
+    >
+      {rows.length ? <BattleTable rows={rows} compact pageSize={5} empty="No battle losses recorded." /> : (
+        <div className="combat-soft-empty">
+          <span className="muted">No imported battle losses for this item yet.</span>
+          <Link className="btn-link" to="/combat/import">Import a battle</Link>
+        </div>
+      )}
     </Card>
   )
 }

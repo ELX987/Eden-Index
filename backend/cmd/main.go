@@ -23,7 +23,7 @@ import (
 
 func main() {
 	printSchema := flag.String("print-schema", "", "print the SQL schema for a dialect (sqlite|postgres) and exit")
-	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill|sde|industry) and exit")
+	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill|sde|industry|combat) and exit")
 	flag.Parse()
 
 	if *printSchema != "" {
@@ -67,7 +67,12 @@ func main() {
 		}
 		sde = ingestion.NewSDEImporter(db, source, cfg.SDECache, cfg.UserAgent)
 	}
-	worker := ingestion.NewWorker(ing, db, ingestion.Options{
+	combatImp := ingestion.NewCombatImporter(db, esi, zkill, ingestion.CombatOptions{
+		MaxKillmails: cfg.CombatImportLimit,
+		RefreshDays:  cfg.CombatRefreshDays,
+		RefreshLimit: cfg.CombatRefreshLimit,
+	})
+	opts := ingestion.Options{
 		StaticInterval:   cfg.StaticInterval,
 		SnapshotInterval: cfg.SnapshotInterval,
 		HistoryInterval:  cfg.HistoryInterval,
@@ -81,12 +86,17 @@ func main() {
 			RouteBudget: 300,
 			AlertProfit: cfg.ContractAlertProfit,
 		},
-		HistorySweep: cfg.HistorySweep,
-		MER:          mer,
-		Zkill:        zkill,
-		ZkillLimit:   cfg.ZkillLimit,
-		SDE:          sde,
-	})
+		HistorySweep:   cfg.HistorySweep,
+		MER:            mer,
+		Zkill:          zkill,
+		ZkillLimit:     cfg.ZkillLimit,
+		SDE:            sde,
+		CombatInterval: cfg.CombatInterval,
+	}
+	if !cfg.DisableCombat {
+		opts.Combat = combatImp
+	}
+	worker := ingestion.NewWorker(ing, db, opts)
 
 	if *runOnce != "" {
 		if err := worker.RunOnce(ctx, *runOnce); err != nil {
@@ -112,6 +122,11 @@ func main() {
 
 	apiServer := api.NewServer(cfg, db, service.NewAnalysis(db), ing, w)
 	apiServer.Logs = logs
+	apiServer.SetCombatProcess(func(ctx context.Context, jobID string) {
+		if err := combatImp.ProcessJob(ctx, jobID); err != nil {
+			log.Printf("combat import %s: %v", jobID, err)
+		}
+	})
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           apiServer.Handler(),

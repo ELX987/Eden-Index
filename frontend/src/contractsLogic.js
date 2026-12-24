@@ -76,3 +76,70 @@ export function overviewIsEmpty(d) {
 export function overviewCategoryRows(rows, limit = 12) {
   return (Array.isArray(rows) ? rows : []).filter((r) => r && r.price_index).slice(0, limit)
 }
+
+// bpcSummary aggregates the additive modelled BPC fields on contract detail
+// responses. Canonical value still excludes BPCs; this is a separate,
+// confidence-tagged modelling layer.
+export function bpcSummary(lines, value, opportunity) {
+  const list = Array.isArray(lines) ? lines : []
+  const num = (v) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v))
+  const bpcLines = list.filter((l) => l && (
+    l.bpc_modelled_value != null ||
+    l.bpc_research_premium != null ||
+    l.bpc_modelled_confidence != null ||
+    l.bpc_modelled_note != null
+  ))
+  let lineTotal = 0
+  let weightedConf = 0
+  let weight = 0
+  let confSum = 0
+  let confCount = 0
+  let premium = 0
+  for (const l of bpcLines) {
+    const v = num(l.bpc_modelled_value)
+    const c = num(l.bpc_modelled_confidence)
+    if (v != null) {
+      lineTotal += v
+      if (c != null) {
+        weightedConf += v * c
+        weight += Math.abs(v)
+      }
+    }
+    if (c != null) {
+      confSum += c
+      confCount += 1
+    }
+    const p = num(l.bpc_research_premium)
+    if (p != null) premium += p
+  }
+  const totalRaw = num(value?.bpc_modelled_total)
+  const lineOrTotal = bpcLines.length > 0 ? lineTotal : null
+  const total = totalRaw ?? lineOrTotal
+  const count = num(value?.bpc_modelled_lines) ?? (bpcLines.length || num(value?.bpcs) || 0)
+  const confidence = weight > 0 ? weightedConf / weight : confCount > 0 ? confSum / confCount : null
+  const notes = [...new Set(
+    bpcLines.map((l) => l.bpc_modelled_note).filter((n) => typeof n === 'string' && n.trim()).map((n) => n.trim()),
+  )]
+  const oppTotal = num(opportunity?.bpc_modelled_value)
+  const valueWithBpc = num(value?.value_sell_with_bpc) ?? num(opportunity?.value_sell_with_bpc)
+  const profitWithBpc = num(opportunity?.net_profit_with_bpc)
+  const marginWithBpc = num(opportunity?.margin_pct_with_bpc)
+  const hasModel = bpcLines.length > 0 || totalRaw != null || valueWithBpc != null || oppTotal != null || profitWithBpc != null || marginWithBpc != null
+  const hasBpc = hasModel || (num(value?.bpcs) ?? 0) > 0 || list.some((l) => l?.is_blueprint_copy)
+  return {
+    hasBpc,
+    hasModel,
+    lineCount: bpcLines.length,
+    lines: bpcLines,
+    total: total ?? oppTotal ?? 0,
+    opportunityTotal: oppTotal,
+    count,
+    confidence,
+    premium,
+    hasPremium: premium > 0,
+    notes,
+    valueWithBpc,
+    profitWithBpc,
+    marginWithBpc,
+  }
+}

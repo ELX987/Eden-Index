@@ -114,12 +114,13 @@ func (s *Server) contractOpportunities(w http.ResponseWriter, r *http.Request) {
 				strconv.Itoa(o.Items), fmtF(&o.Cost), fmtF(o.ValueSell), fmtF(o.ValueBuy), fmtF(o.NetProfit), fmtF(o.MarginPct),
 				fmtF(o.Profit1Sigma), fmtF(o.TTLDays), fmtF(o.Volatility), fmtF(&o.Risk), fmtF(&o.Confidence), fmtF(&o.Score),
 				o.Classification, strings.Join(o.Tags, " "), o.DateExpired, o.StartName, o.EndName, fmtF(&o.Reward),
-				fmtF(&o.Collateral), fmtF(&o.Volume), fmtF(o.ISKPerJump)})
+				fmtF(&o.Collateral), fmtF(&o.Volume), fmtF(o.ISKPerJump),
+				fmtF(o.BPCModelledValue), fmtF(o.ValueSellWithBPC), fmtF(o.NetProfitWithBPC), fmtF(o.MarginPctWithBPC)})
 		}
 		if err := writeCSVWithMeta(w, "contract-opportunities", []string{"contract_id", "type", "region", "title", "main_item", "items", "cost",
 			"value_sell", "value_buy", "net_profit", "margin_pct", "profit_1sigma", "ttl_days", "volatility_pct", "risk",
 			"confidence", "score", "classification", "tags", "expires", "start", "end", "reward", "collateral", "volume_m3",
-			"isk_per_jump"}, out, &exportMeta{Total: total}); err != nil {
+			"isk_per_jump", "bpc_modelled_value", "value_sell_with_bpc", "net_profit_with_bpc", "margin_pct_with_bpc"}, out, &exportMeta{Total: total}); err != nil {
 			log.Printf("export contract opportunities: %v", err)
 		}
 		return

@@ -18,6 +18,7 @@ type IndustryProfile struct {
 	IndustryLevel         int     `json:"industry_level"`
 	AdvancedIndustryLevel int     `json:"advanced_industry_level"`
 	ReactionsLevel        int     `json:"reactions_level"`
+	RequiredSkillLevel    int     `json:"required_skill_level"`
 	Structure             string  `json:"structure"`
 	StructureMatBonus     float64 `json:"structure_mat_bonus"`
 	StructureTimeBonus    float64 `json:"structure_time_bonus"`
@@ -49,6 +50,7 @@ type IndustryOverrides struct {
 	IndustryLevel         *int     `json:"industry_level"`
 	AdvancedIndustryLevel *int     `json:"advanced_industry_level"`
 	ReactionsLevel        *int     `json:"reactions_level"`
+	RequiredSkillLevel    *int     `json:"required_skill_level"`
 	Structure             *string  `json:"structure"`
 	RigMatBonus           *float64 `json:"rig_mat_bonus"`
 	RigTimeBonus          *float64 `json:"rig_time_bonus"`
@@ -104,8 +106,8 @@ func BuiltinIndustryProfiles() []IndustryProfile {
 	npc := IndustryProfile{
 		ID: "npc-max", Name: "Max skills · NPC station",
 		ME: 10, TE: 20, Runs: 1,
-		IndustryLevel: 5, AdvancedIndustryLevel: 5, ReactionsLevel: 5,
-		Structure: "npc",
+		IndustryLevel: 5, AdvancedIndustryLevel: 5, ReactionsLevel: 5, RequiredSkillLevel: 5,
+		Structure:   "npc",
 		FacilityTax: 0.25, SCCSurcharge: 4, AlphaTax: 0, ExordiumSurcharge: 0,
 		SalesTax: 3.37, BrokerFee: 1.5,
 		PriceBasis: "sell_p5", RegionID: ReferenceRegion, LocationID: ReferenceRegion, SystemID: 30000142,
@@ -124,6 +126,7 @@ func BuiltinIndustryProfiles() []IndustryProfile {
 	casual.ID, casual.Name = "casual", "Casual / mid skills · NPC station"
 	casual.ME, casual.TE = 6, 10
 	casual.IndustryLevel, casual.AdvancedIndustryLevel, casual.ReactionsLevel = 3, 3, 3
+	casual.RequiredSkillLevel = 3
 	casual.FacilityTax = 0.25
 
 	capital := npc
@@ -187,6 +190,9 @@ func ResolveIndustryProfile(profileID string, overrides *IndustryOverrides) (Ind
 		if overrides.ReactionsLevel != nil {
 			p.ReactionsLevel = *overrides.ReactionsLevel
 		}
+		if overrides.RequiredSkillLevel != nil {
+			p.RequiredSkillLevel = *overrides.RequiredSkillLevel
+		}
 		if overrides.Structure != nil {
 			applyStructureBonus(&p, *overrides.Structure)
 		}
@@ -248,7 +254,7 @@ func ResolveIndustryProfile(profileID string, overrides *IndustryOverrides) (Ind
 	if p.Runs < 1 || p.Runs > 100000 {
 		return p, fmt.Errorf("%w: runs must be between 1 and 100000", ErrInvalidInput)
 	}
-	if p.IndustryLevel < 0 || p.IndustryLevel > 5 || p.AdvancedIndustryLevel < 0 || p.AdvancedIndustryLevel > 5 || p.ReactionsLevel < 0 || p.ReactionsLevel > 5 {
+	if p.IndustryLevel < 0 || p.IndustryLevel > 5 || p.AdvancedIndustryLevel < 0 || p.AdvancedIndustryLevel > 5 || p.ReactionsLevel < 0 || p.ReactionsLevel > 5 || p.RequiredSkillLevel < 0 || p.RequiredSkillLevel > 5 {
 		return p, fmt.Errorf("%w: skill levels must be between 0 and 5", ErrInvalidInput)
 	}
 	if p.FacilityTax < 0 || p.FacilityTax > 10 || p.SalesTax < 0 || p.SalesTax > 50 || p.BrokerFee < 0 || p.BrokerFee > 10 {
@@ -288,17 +294,17 @@ func ResolveIndustryProfile(profileID string, overrides *IndustryOverrides) (Ind
 
 // RecipeRecord is a normalized blueprint activity row with its inputs and skills.
 type RecipeRecord struct {
-	RecipeID         int               `json:"recipe_id"`
-	BlueprintTypeID  int               `json:"blueprint_type_id"`
-	Activity         string            `json:"activity"`
-	OutputTypeID     int               `json:"output_type_id"`
-	OutputQuantity   int               `json:"output_quantity"`
-	Probability      float64           `json:"probability"`
-	BaseTimeSeconds  int               `json:"base_time_seconds"`
-	MaxRuns          int               `json:"max_runs"`
-	SDEVersion       string            `json:"sde_version"`
-	Inputs           []RecipeInputRecord `json:"inputs,omitempty"`
-	Skills           []RecipeSkillRecord `json:"skills,omitempty"`
+	RecipeID        int                 `json:"recipe_id"`
+	BlueprintTypeID int                 `json:"blueprint_type_id"`
+	Activity        string              `json:"activity"`
+	OutputTypeID    int                 `json:"output_type_id"`
+	OutputQuantity  int                 `json:"output_quantity"`
+	Probability     float64             `json:"probability"`
+	BaseTimeSeconds int                 `json:"base_time_seconds"`
+	MaxRuns         int                 `json:"max_runs"`
+	SDEVersion      string              `json:"sde_version"`
+	Inputs          []RecipeInputRecord `json:"inputs,omitempty"`
+	Skills          []RecipeSkillRecord `json:"skills,omitempty"`
 }
 
 type RecipeInputRecord struct {
@@ -314,22 +320,23 @@ type RecipeSkillRecord struct {
 
 // SDEType is the compact type metadata imported from the static data export.
 type SDEType struct {
-	TypeID         int     `json:"type_id"`
-	Name           string  `json:"name"`
-	GroupID        int     `json:"group_id"`
-	GroupName      string  `json:"group_name"`
-	CategoryID     int     `json:"category_id"`
-	CategoryName   string  `json:"category_name"`
-	Volume         float64 `json:"volume"`
-	PackagedVolume float64 `json:"packaged_volume"`
-	PortionSize    int     `json:"portion_size"`
-	Published      bool    `json:"published"`
-	BasePrice      float64 `json:"base_price"`
-	TechLevel      int     `json:"tech_level"`
-	MetaGroupID    int     `json:"meta_group_id"`
-	MetaLevel      int     `json:"meta_level"`
-	MarketGroupID  int     `json:"market_group_id"`
-	SpecialEdition bool    `json:"special_edition"`
+	TypeID            int     `json:"type_id"`
+	Name              string  `json:"name"`
+	GroupID           int     `json:"group_id"`
+	GroupName         string  `json:"group_name"`
+	CategoryID        int     `json:"category_id"`
+	CategoryName      string  `json:"category_name"`
+	Volume            float64 `json:"volume"`
+	PackagedVolume    float64 `json:"packaged_volume"`
+	TimeBonusPerLevel float64 `json:"time_bonus_per_level"`
+	PortionSize       int     `json:"portion_size"`
+	Published         bool    `json:"published"`
+	BasePrice         float64 `json:"base_price"`
+	TechLevel         int     `json:"tech_level"`
+	MetaGroupID       int     `json:"meta_group_id"`
+	MetaLevel         int     `json:"meta_level"`
+	MarketGroupID     int     `json:"market_group_id"`
+	SpecialEdition    bool    `json:"special_edition"`
 }
 
 // SDEImport records one static-data import for auditability.
@@ -379,7 +386,7 @@ type IndustryGraph struct {
 	// that produces BPCs of that blueprint.
 	InventionByBlueprint map[int]RecipeRecord
 	// Types carries SDE metadata by type id.
-	Types map[int]SDEType
+	Types   map[int]SDEType
 	Version string
 	Import  *SDEImport
 }
@@ -528,6 +535,54 @@ func JobTimeSeconds(r RecipeRecord, p IndustryProfile) float64 {
 		t = 0
 	}
 	return t
+}
+
+// SkillTimeBonusFactor applies blueprint required-skill time bonuses
+// (SDE dogma attribute 1982, percent per level, negative reduces time). The
+// profile's RequiredSkillLevel is clamped to 0..5 and each factor is clamped
+// to at least 0.1. Reaction jobs do not use blueprint-skill time bonuses.
+func SkillTimeBonusFactor(r RecipeRecord, p IndustryProfile, types map[int]SDEType) float64 {
+	if r.Activity == "reaction" {
+		return 1
+	}
+	level := p.RequiredSkillLevel
+	if level < 0 {
+		level = 0
+	} else if level > 5 {
+		level = 5
+	}
+	factor := 1.0
+	for _, sk := range r.Skills {
+		t, ok := types[sk.SkillTypeID]
+		if !ok || t.TimeBonusPerLevel == 0 {
+			continue
+		}
+		f := 1 + (t.TimeBonusPerLevel/100)*float64(level)
+		if f < 0.1 {
+			f = 0.1
+		}
+		factor *= f
+	}
+	return factor
+}
+
+// JobTimeSecondsWithTypes is JobTimeSeconds including blueprint skill time
+// bonuses from the SDE type table.
+func JobTimeSecondsWithTypes(r RecipeRecord, p IndustryProfile, types map[int]SDEType) float64 {
+	return JobTimeSeconds(r, p) * SkillTimeBonusFactor(r, p, types)
+}
+
+// SDEPackagedVolume returns the packaged volume of a type, falling back to its
+// unpackaged volume when packaged volume is unknown.
+func SDEPackagedVolume(types map[int]SDEType, typeID int) float64 {
+	t, ok := types[typeID]
+	if !ok {
+		return 0
+	}
+	if t.PackagedVolume > 0 {
+		return t.PackagedVolume
+	}
+	return t.Volume
 }
 
 // sortRecipeInputs gives stable output ordering (by type id).

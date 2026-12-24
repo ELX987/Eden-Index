@@ -416,32 +416,35 @@ func (d *Database) ContractItems(ctx context.Context, id int64) ([]ContractItem,
 // ValueSell lists the items at the robust sell price, ValueBuy dumps them into
 // the best buy orders. Liquidity fields come from The Forge trade history.
 type ContractValue struct {
-	ContractID    int64    `json:"contract_id"`
-	ValuedAt      string   `json:"valued_at"`
-	ValueSell     float64  `json:"value_sell"`
-	ValueBuy      float64  `json:"value_buy"`
-	ValueWanted   float64  `json:"value_wanted"` // items the issuer asks for, at sell price
-	UnpricedEst   float64  `json:"unpriced_est"` // CCP average price of items without a Jita price (not counted)
-	ItemsTotal    int      `json:"items_total"`
-	ItemsPriced   int      `json:"items_priced"`
-	DistinctTypes int      `json:"distinct_types"`
-	Singletons    int      `json:"singletons"`
-	BPCs          int      `json:"bpcs"`
-	Flagged       int      `json:"flagged"`
-	Capped        int      `json:"capped"`     // lines valued at the thin-market cap
-	Researched    int      `json:"researched"` // researched blueprint originals (ME/TE > 0)
-	WantedItems   int      `json:"wanted_items"`
-	TopTypeID     int      `json:"top_type_id"`
-	TopQty        int64    `json:"top_qty"`
-	TopShare      float64  `json:"top_share"`
-	SingleType    bool     `json:"single_type"`
-	TTLDays       *float64 `json:"ttl_days"`
-	TTLWeighted   *float64 `json:"ttl_weighted"`
-	Volatility    *float64 `json:"volatility"`
-	Liquid7d      float64  `json:"liquid_7d"`
-	RiskISK       float64  `json:"risk_isk"`   // one-sigma ISK move over each type's time to sell
-	RiskCover     float64  `json:"risk_cover"` // share of value with known volatility
-	HistoryCover  float64  `json:"history_cover"`
+	ContractID       int64    `json:"contract_id"`
+	ValuedAt         string   `json:"valued_at"`
+	ValueSell        float64  `json:"value_sell"`
+	ValueBuy         float64  `json:"value_buy"`
+	ValueWanted      float64  `json:"value_wanted"` // items the issuer asks for, at sell price
+	UnpricedEst      float64  `json:"unpriced_est"` // CCP average price of items without a Jita price (not counted)
+	ItemsTotal       int      `json:"items_total"`
+	ItemsPriced      int      `json:"items_priced"`
+	DistinctTypes    int      `json:"distinct_types"`
+	Singletons       int      `json:"singletons"`
+	BPCs             int      `json:"bpcs"`
+	Flagged          int      `json:"flagged"`
+	Capped           int      `json:"capped"`     // lines valued at the thin-market cap
+	Researched       int      `json:"researched"` // researched blueprint originals (ME/TE > 0)
+	WantedItems      int      `json:"wanted_items"`
+	TopTypeID        int      `json:"top_type_id"`
+	TopQty           int64    `json:"top_qty"`
+	TopShare         float64  `json:"top_share"`
+	SingleType       bool     `json:"single_type"`
+	TTLDays          *float64 `json:"ttl_days"`
+	TTLWeighted      *float64 `json:"ttl_weighted"`
+	Volatility       *float64 `json:"volatility"`
+	Liquid7d         float64  `json:"liquid_7d"`
+	RiskISK          float64  `json:"risk_isk"`   // one-sigma ISK move over each type's time to sell
+	RiskCover        float64  `json:"risk_cover"` // share of value with known volatility
+	HistoryCover     float64  `json:"history_cover"`
+	BPCModelledTotal float64  `json:"bpc_modelled_total"`
+	BPCModelledLines int      `json:"bpc_modelled_lines"`
+	ValueSellWithBPC float64  `json:"value_sell_with_bpc"`
 }
 
 const valueCols = `contract_id, valued_at, value_sell, value_buy, value_wanted, unpriced_est, items_total, items_priced, distinct_types,

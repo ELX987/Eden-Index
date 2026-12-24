@@ -72,6 +72,7 @@ retried on the next start).
 | `zkill` | 24h | `EDEN_NO_ZKILL=1` or `EDEN_ZKILL_LIMIT=0` | Polite Zkillboard refresh for the top-scoring systems (default 300, cap 1000). |
 | `sde` | 168h | `EDEN_NO_SDE=1` | Downloads/parses the SDE JSONL archive into the recipe graph. |
 | `industry` | 24h | — | Refreshes ESI system cost indices, then computes rankings for The Forge with `npc-max` and `engineering-t2`. |
+| `combat` | 1h | `EDEN_NO_COMBAT=1` or `EDEN_COMBAT_INTERVAL=0` | Refreshes ESI insurance prices when stale, processes queued battle import jobs (bounded), rebuilds regional combat rollups and baselines, revalues a bounded number of recent battles (`EDEN_COMBAT_REFRESH_DAYS`/`EDEN_COMBAT_REFRESH_LIMIT`), and prunes expired raw combat payloads and finished import jobs older than 7 days. On-demand imports still work when the scheduled job is disabled, using `apiServer.combatProcess`. |
 
 `mer` and `sde` are optional importers; if disabled, existing stored data is
 still served. `contracts`, `history`, `sweep`, `prediction` and `crossmarket`
@@ -174,9 +175,12 @@ long-running reader/writer or an interrupted process. For PostgreSQL, schedule
 - **Contracts:** gone contracts (and their items/values) are pruned after 35
   days by the contract scanner.
 - **Errors:** `ingest_errors` is capped at 2000 rows (pruned after runs).
-- **Not currently auto-pruned:** `job_runs`, historical cross-market rows and
-  imported MER/MER-derived rows. Monitor database growth and prune/archive
-  according to your own retention policy; take a backup before manual deletes.
+- **Not currently auto-pruned:** `job_runs`, historical cross-market rows,
+  imported MER/MER-derived rows and imported combat battles/killmails. Combat
+  raw provider payloads (`combat_raw_payloads`, gzip+base64, default 30-day TTL)
+  and finished combat import jobs older than 7 days are pruned by the `combat`
+  job. Monitor database growth and prune/archive according to your own
+  retention policy; take a backup before manual deletes.
 - **Local folders:** MER extracted reports and ZIPs are ignored by git;
   `node_modules`, `frontend/dist`, `data/`, local DBs, logs and old binaries are
   ignored too. See the hygiene checklist below.
@@ -228,7 +232,10 @@ Recommended safe cleanup (inspect first; verify before deleting):
    security fixes.
 3. On startup, idempotent schema migrations add new tables/columns. After a
    planned upgrade check `/healthz`, `/api/v1/status`, job runs and the
-   Industry/SDE/contract/economics pages.
+   Industry/SDE/contract/economics/combat pages. Combat imports are user-triggered;
+the first battle appears after an import is queued and its job reaches
+`completed`. Batches of killmail fetches are bounded by `EDEN_COMBAT_IMPORT_LIMIT`
+and share the ESI/Zkillboard rate limits.
 4. Rollback: stop the app, restore the pre-upgrade backup, and run the previous
    image/binary. Keep the old database until the new version has been verified.
 5. Before a release verify:
