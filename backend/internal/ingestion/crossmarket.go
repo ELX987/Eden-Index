@@ -36,7 +36,7 @@ func (w *Worker) runCrossMarketJob(ctx context.Context, rep JobReporter) error {
 		return nil
 	}
 
-	an := service.NewAnalysis(w.DB)
+	an := service.NewAnalysisWithStores(w.storeSet())
 	inserted := 0
 
 processRegions:

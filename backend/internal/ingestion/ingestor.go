@@ -17,12 +17,57 @@ import (
 
 // Ingestor implements the data collection jobs against ESI.
 type Ingestor struct {
-	ESI *ESIClient
-	DB  *service.Database
+	ESI    *ESIClient
+	DB     *service.Database
+	Stores *service.Stores
 }
 
 func NewIngestor(esi *ESIClient, db *service.Database) *Ingestor {
-	return &Ingestor{ESI: esi, DB: db}
+	return &Ingestor{ESI: esi, DB: db, Stores: service.SingleStore(db)}
+}
+
+func NewIngestorWithStores(esi *ESIClient, stores *service.Stores) *Ingestor {
+	ing := &Ingestor{ESI: esi}
+	if stores != nil {
+		ing.Stores = stores
+		ing.DB = stores.Market
+	}
+	return ing
+}
+
+// storeSet returns the configured domain stores, deriving a single-store set
+// from DB for callers that constructed an Ingestor directly.
+func (i *Ingestor) storeSet() *service.Stores {
+	if i == nil {
+		return nil
+	}
+	if i.Stores != nil {
+		return i.Stores
+	}
+	if i.DB == nil {
+		return nil
+	}
+	return service.SingleStore(i.DB)
+}
+
+func (i *Ingestor) contractsDB() *service.Database {
+	if s := i.storeSet(); s != nil && s.Contracts != nil {
+		return s.Contracts
+	}
+	if i != nil {
+		return i.DB
+	}
+	return nil
+}
+
+func (i *Ingestor) industryDB() *service.Database {
+	if s := i.storeSet(); s != nil && s.Industry != nil {
+		return s.Industry
+	}
+	if i != nil {
+		return i.DB
+	}
+	return nil
 }
 
 // DefaultTrackedTypes are seeded on first start so the dashboards have

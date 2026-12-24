@@ -90,9 +90,13 @@ limitations.
 | **System combat** (`/combat/systems/:id`) | System-level battle history, summary KPIs, top hulls and recent killmails; linked from System Threat and region/battle views. |
 | **Item battle losses** | Recent imported battles in which an item was lost, shown on the Item page. |
 
-Combat data is populated on demand through Battle Import; the scheduled
-`combat` job refreshes insurance prices, processes queued imports left by a
-restart, rebuilds regional rollups/baselines and revalues recent battles. Schema
+The scheduled `combat-archive` job automatically imports each completed UTC day
+from zKillboard's daily full killmail archive (with bounded catch-up/backfill
+via `EDEN_ZKILL_ARCHIVE_START`), and on-demand Battle Import remains available
+for references, manual payloads and CSV files. The scheduled `combat` job
+refreshes insurance prices, processes queued imports left by a restart, rebuilds
+regional rollups/baselines and revalues recent battles. Combat tables live in
+the combat database; see [Database architecture](#database-architecture). Schema
 tables: `battles`, `battle_killmails`, `killmail_items`, `battle_participants`,
 `battle_valuations`, `battle_impact`, `combat_region_daily`, `combat_baselines`,
 `combat_import_jobs`, `combat_raw_payloads`, `insurance_prices`.
@@ -152,6 +156,51 @@ How contracts are valued and scored:
 - **Eden Index**: for the watchlist basket, the √-weighted geometric mean of
   each region's price relative to The Forge × 100 (100 = Jita parity).
 
+## Database architecture
+
+Eden Index stores its data in four separate databases instead of one monolithic
+file or schema:
+
+| Database | Env DSN | Contents |
+|---|---|---|
+| **market** | `EDEN_DB_DSN` (default `eden-index.db`) | Core market data, MER/economics, predictions, System Threat, alerts, operational `job_runs`/`ingest_errors`, and shared reference tables. High-volume market time series (`market_snapshots`, `snapshot_monthly`, `market_history`, `mer_series`, `type_predictions`, etc.) stay in this database. |
+| **contracts** | `EDEN_CONTRACTS_DSN` | Public contracts, contract items, values, daily contract index. |
+| **industry** | `EDEN_INDUSTRY_DSN` | SDE recipe graph, system cost indices, opportunity rankings. |
+| **combat** | `EDEN_COMBAT_DSN` | Battles, killmails, items, participants, valuations, impact, daily rollups, baselines, import jobs, raw payload cache and insurance prices. |
+
+Shared reference tables — `regions`, `types`, `solar_systems`, `eve_names` and
+`sde_types` — are replicated in every domain database and kept in sync on write;
+each database also has a small `kv` table. Services read other domains through
+separate database handles, never through cross-database SQL joins, so SQLite
+readers and writers stay isolated per domain: for example, a long market
+snapshot query or write does not block combat imports or contract scans.
+
+For SQLite, the three secondary files are derived from the market DSN when their
+variables are empty by inserting `-contracts`, `-industry` or `-combat` before
+the extension: `eden-index.db` becomes `eden-index-contracts.db`,
+`eden-index-industry.db` and `eden-index-combat.db` (including `file:` URIs and
+query strings; `:memory:` stays in-memory). For PostgreSQL
+(`postgres`/`postgresql`/`pgx`), all four DSNs must be provided explicitly
+because each domain uses a separate database; startup validation names any
+missing variable.
+
+Existing monolithic SQLite databases are migrated once with the split tool:
+
+```bash
+cd backend
+go run ./cmd/splitdb -source eden-index.db \
+  [-out-dir DIR] [-force] [-vacuum=true|false] [-verify-only]
+```
+
+`splitdb` moves the contracts/industry/combat tables to the sibling files, leaves
+the market database at the source path, copies the shared reference tables into
+every domain file, verifies row counts, checkpoints the WAL and vacuums the
+source. `-force` overwrites existing target files, so only use it when the source
+is still monolithic. Back up all four database files (and any `-wal`/`-shm`
+sidecars) before maintenance. Docker users must mount the directory containing
+all four SQLite files, not just one file. The monolithic `NewDatabase` path is
+retained for tests and compatibility.
+
 ## Quick start (development)
 
 Requirements:
@@ -162,7 +211,7 @@ Requirements:
   `^20.19.0 || >=22.12.0`); CI and Docker pin Node **24**.
 
 ```bash
-# 1. Backend: API on :8080 and background ingestion (SQLite file, no setup)
+# 1. Backend: API on :8080 and background ingestion (four SQLite files auto-created)
 cd backend
 go run ./cmd
 
@@ -174,8 +223,11 @@ npm run dev
 
 On first start the backend loads static data (regions, market groups, item
 names), then regional order books, then history for the watchlist and the SDE
-recipe import (`sde`) after static data is ready. Watch progress on **Data
-Sources** or **Admin**.
+recipe import (`sde`) after static data is ready. With the default SQLite
+configuration the four split database files are created automatically next to
+`EDEN_DB_DSN`; an existing monolithic database must be converted once with
+`splitdb` (see [Database architecture](#database-architecture)). Watch progress
+on **Data Sources** or **Admin**.
 
 ### Environment files
 
@@ -207,11 +259,14 @@ Or with Docker (see [Deploying publicly](#deploying-publicly)):
 
 ```bash
 cp .env.example .env                             # set EDEN_ADMIN_PASSWORD and EDEN_USER_AGENT
-docker compose up -d --build                     # SQLite in the eden-data volume
+docker compose up -d --build                     # SQLite in the eden-data volume (four files)
 
 # PostgreSQL: put these in .env, then start with the profile:
 # EDEN_DB_DRIVER=postgres
 # EDEN_DB_DSN=postgres://eden:<EDEN_PG_PASSWORD>@db:5432/eden?sslmode=disable
+# EDEN_CONTRACTS_DSN=postgres://eden:<EDEN_PG_PASSWORD>@db:5432/eden_contracts?sslmode=disable
+# EDEN_INDUSTRY_DSN=postgres://eden:<EDEN_PG_PASSWORD>@db:5432/eden_industry?sslmode=disable
+# EDEN_COMBAT_DSN=postgres://eden:<EDEN_PG_PASSWORD>@db:5432/eden_combat?sslmode=disable
 docker compose --profile postgres up -d --build
 ```
 
@@ -219,8 +274,9 @@ The `postgres` profile starts a `postgres:17-alpine` service with a
 `pg_isready` healthcheck; `app` has `depends_on` with
 `condition: service_healthy` (marked optional so the default SQLite compose
 project still validates). Compose does **not** switch the DB driver
-automatically — set `EDEN_DB_DRIVER`/`EDEN_DB_DSN` in `.env`. The Postgres port
-is not published to the host.
+automatically — set `EDEN_DB_DRIVER` and all four DSNs in `.env` (PostgreSQL
+requires four separate databases). The Postgres port is not published to the
+host.
 
 ### CLI helpers
 
@@ -231,11 +287,13 @@ go run ./cmd -run static      # one job and exit
 go run ./cmd -run sde         # download/import EVE SDE recipe graph
 go run ./cmd -run industry    # refresh ESI system indices + stored rankings
 go run ./cmd -run combat      # insurance refresh, queued imports, rollups, recent revaluation
+go run ./cmd -run combat-archive  # import completed UTC day(s) from the zKillboard daily archive
 go run ./cmd -run mer         # import local/remote Monthly Economic Reports
 go run ./cmd -run contracts   # scan public contracts
 # jobs: static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|
-#       prediction|vulnerability|zkill|sde|industry|combat
-go run ./cmd -print-schema postgres   # print SQL schema (matches database/schema.sql)
+#       prediction|vulnerability|zkill|sde|industry|combat|combat-archive
+go run ./cmd -print-schema postgres   # print full PostgreSQL schema (matches database/schema.sql)
+go run ./cmd/splitdb -source eden-index.db  # split an existing monolithic SQLite database
 ```
 
 Regenerate the schema snapshot after schema changes:
@@ -262,6 +320,7 @@ Scheduled jobs (in-process; all wait for the first successful `static` load;
 | `sde` | 168h | SDE JSONL/zip import into Industry recipe tables (`EDEN_NO_SDE` disables). |
 | `industry` | 24h | ESI system cost indices and stored rankings (`npc-max`, `engineering-t2` for The Forge by default). |
 | `combat` | 1h | ESI insurance refresh (when stale), queued battle imports, regional rollups/baselines and bounded recent-battle revaluation (`EDEN_NO_COMBAT` disables). |
+| `combat-archive` | 1h | Automatic daily zKillboard R2Z2 archive import of completed UTC day(s); fast-path with no network once yesterday is complete (`EDEN_NO_COMBAT_ARCHIVE`, `EDEN_NO_ZKILL` or `EDEN_NO_COMBAT` disables). |
 
 Run a single job with `go run ./cmd -run <job>` (for example `-run sde` or
 `-run industry`); see [docs/OPERATIONS.md](docs/OPERATIONS.md) for cadence,
@@ -277,7 +336,10 @@ comments. Selected defaults:
 | `EDEN_LISTEN` | `:8080` | HTTP listen address (native/container). Use `127.0.0.1:8080` natively behind a proxy. |
 | `EDEN_FRONTEND_DIR` | `../frontend/dist` | Built frontend directory to serve (optional). |
 | `EDEN_DB_DRIVER` | `sqlite` | `sqlite` or `postgres`. |
-| `EDEN_DB_DSN` | `eden-index.db` | SQLite file path or PostgreSQL DSN. |
+| `EDEN_DB_DSN` | `eden-index.db` | Market database SQLite file path or PostgreSQL DSN. |
+| `EDEN_CONTRACTS_DSN` | derived (`eden-index-contracts.db`) | Contracts database DSN. Required explicitly for PostgreSQL. |
+| `EDEN_INDUSTRY_DSN` | derived (`eden-index-industry.db`) | Industry database DSN. Required explicitly for PostgreSQL. |
+| `EDEN_COMBAT_DSN` | derived (`eden-index-combat.db`) | Combat database DSN. Required explicitly for PostgreSQL. |
 | `EDEN_USER_AGENT` | generic | **Set** to include contact info as FC (formerly CCP) requests. |
 | `EDEN_ESI_BASE` | `https://esi.evetech.net` | ESI base URL. |
 | `EDEN_ESI_RPS` · `EDEN_ESI_CONCURRENCY` | `15` · `8` | ESI request budget. |
@@ -297,11 +359,18 @@ comments. Selected defaults:
 | `EDEN_NO_MER` · `EDEN_MER_BASE` · `EDEN_MER_BACKFILL` · `EDEN_MER_DIR` | mirrors / `12` / `../MER` | MER importer toggle, base (EVE Ref default), first-run/backfill months and local extracted reports folder. |
 | `EDEN_NO_CONTRACTS` · `EDEN_CONTRACT_REGIONS` · `EDEN_CONTRACT_INTERVAL` | hubs / `30m` | Toggle, comma-separated region ids or `all`, and scan interval (`0` disables). |
 | `EDEN_CONTRACT_ITEM_BUDGET` · `EDEN_CONTRACT_ALERT_PROFIT` | `4000` · `0` | Per-scan item-list fetch budget and optional webhook alert threshold. |
-| `EDEN_NO_ZKILL` · `EDEN_ZKILL_BASE` · `EDEN_ZKILL_RPS` · `EDEN_ZKILL_LIMIT` | `1` rps / `300` | Zkillboard enrichment toggle/base/rate/limit (`0` limit disables). |
+| `EDEN_NO_ZKILL` · `EDEN_ZKILL_BASE` · `EDEN_ZKILL_RPS` · `EDEN_ZKILL_LIMIT` | `1` rps / `300` | Zkillboard enrichment toggle/base/rate/limit (`0` limit disables). `EDEN_NO_ZKILL` also disables the daily archive job. |
 | `EDEN_NO_SDE` | *(empty)* | `1` disables the SDE recipe importer (existing data still served). |
 | `EDEN_SDE_URL` | EVE Ref SDE JSONL mirror | `https://data.everef.net/ccp/sde/eve-online-static-data-latest-jsonl.zip` |
-| `EDEN_NO_COMBAT` · `EDEN_COMBAT_INTERVAL` · `EDEN_COMBAT_IMPORT_LIMIT` | interval `1h` / limit `2000` | Enable/disable the scheduled combat job, its interval, and maximum killmails per import job. |
+| `EDEN_NO_COMBAT` · `EDEN_COMBAT_INTERVAL` · `EDEN_COMBAT_IMPORT_LIMIT` | interval `1h` / limit `2000` | Enable/disable the scheduled combat and archive jobs, the combat interval, and maximum killmails per import job. On-demand Battle Import still works when scheduled jobs are disabled. |
 | `EDEN_COMBAT_REFRESH_DAYS` · `EDEN_COMBAT_REFRESH_LIMIT` | `45` · `50` | Recent-battle revaluation lookback window and per-run battle cap. |
+| `EDEN_NO_COMBAT_ARCHIVE` | *(empty)* | `1` disables the scheduled zKillboard archive job (`EDEN_NO_ZKILL` and `EDEN_NO_COMBAT` also disable it). |
+| `EDEN_COMBAT_ARCHIVE_INTERVAL` | `1h` | Archive job interval (`0` disables). |
+| `EDEN_ZKILL_ARCHIVE_BASE` | `https://r2z2.zkillboard.com` | R2Z2 archive base URL. |
+| `EDEN_ZKILL_ARCHIVE_DIR` | OS temp dir | Cache directory for raw archives and hash indexes (default `eden-zkill-archives` in the OS temp dir). |
+| `EDEN_ZKILL_ARCHIVE_START` | *(empty)* | Optional `YYYYMMDD` UTC day to backfill from instead of starting at yesterday. |
+| `EDEN_ZKILL_ARCHIVE_MAX_DAYS` | `2` | Max missing archive days processed per run (`1..30`). |
+| `EDEN_ZKILL_ARCHIVE_MAX_BYTES` | `512 MiB` | Per-download size cap for raw archives. |
 | `EDEN_SDE_DIR` | *(empty)* | Local SDE `.zip` or extracted directory; takes precedence over `EDEN_SDE_URL`. |
 | `EDEN_SDE_CACHE` | OS temp dir | Downloaded archive cache path (default `eden-index-sde-latest.jsonl.zip` in temp). |
 | `EDEN_NO_INGEST` | *(empty)* | `1` = API only, no background jobs. |
@@ -400,9 +469,12 @@ header: `GET /admin/session`, `POST /admin/logout`, `GET /admin/status`,
 ```text
 backend/
   cmd/main.go                 entry point, flags (-run, -print-schema), worker wiring
-  internal/config/            env configuration, strict validation
-  internal/ingestion/         ESI client, rate limiter, SDE/MER/contract/Zkill/industry jobs, scheduler, history queue
-  internal/service/           database layer (SQLite/Postgres), analysis, contracts, industry engine/store, log buffer
+  cmd/splitdb/                one-time SQLite monolith splitter (market + contracts/industry/combat files)
+  internal/config/            env configuration, strict validation, split DSN derivation
+  internal/ingestion/         ESI client, rate limiter, SDE/MER/contract/Zkill/industry jobs,
+                              daily zKillboard archive importer (zkill_archive.go), scheduler, history queue
+  internal/service/           database layer (SQLite/Postgres), schema_split.go domain schemas, stores.go
+                              four-domain handles, analysis, contracts, industry engine/store, log buffer
   internal/api/               REST handlers, middleware, auth, static frontend serving
 frontend/src/
   pages/                      Dashboard, MarketBrowser, Item, Compare, Heatmap, Trade, CrossMarket,
@@ -413,7 +485,8 @@ frontend/src/
   pages/combat/               Overview, Battles, Battle, Import, System (+ shared helpers)
   components/                 Layout, search, tables, selectors, IndustryBuildCard, chart helpers
   local.js                    browser-only watchlist and price alerts (localStorage)
-database/schema.sql           PostgreSQL schema snapshot (auto-applied on startup)
+database/schema.sql           full PostgreSQL schema snapshot (auto-applied on startup for monolithic/tests;
+                              split deployments render per-domain schemas from the same Go DDL)
 docs/                         OPERATIONS.md, methodology-industry.md, methodology-combat.md, SECURITY-REVIEW.md, plans/
 .github/                      CI, Dependabot, issue/PR templates, CODEOWNERS
 MER/                          local MER reports (ignored; README tracked)
@@ -422,7 +495,15 @@ MER/                          local MER reports (ignored; README tracked)
 ### Schema and data tables
 
 The full schema is generated from the Go DDL into `database/schema.sql` and
-applied idempotently on startup for both SQLite and PostgreSQL. Key tables:
+per-domain schemas are rendered from the same Go DDL and applied idempotently on
+startup for both SQLite and PostgreSQL. In a split deployment, schema tables
+span the four domain databases described under
+[Database architecture](#database-architecture); shared reference tables
+(`regions`, `types`, `solar_systems`, `eve_names`, `sde_types` and small `kv`)
+are created in every domain. `database/schema.sql` remains the complete
+(monolithic) PostgreSQL schema snapshot produced by `-print-schema postgres`.
+Monolithic mode (`NewDatabase`) is retained for tests and compatibility. Key
+tables:
 `regions`, `market_groups`, `types`, `type_details`, `market_snapshots`,
 `snapshot_monthly`, `market_history`, `daily_history`, `monthly_history`,
 `mer_series`, `solar_systems`, `contracts`/`contract_items`/`contract_values`,
@@ -470,9 +551,16 @@ the schema drift check, Compose config validation and the Docker build.
   invention per-success amortization and the BPC model are documented in
   [docs/methodology-industry.md](docs/methodology-industry.md). This is not
   financial advice; verify in game.
+- **Combat archive**: daily zKillboard R2Z2 archives are community killboard data
+  (not official CCP/FC data) and lack zKillboard's own `zkb` metadata; hashes
+  come from the daily compact index. Only fully elapsed UTC days are imported,
+  initial backfill is bounded per run, and cached raw archives are retained for
+  retries without automatic pruning (prune manually or set
+  `EDEN_ZKILL_ARCHIVE_DIR`). See
+  [docs/methodology-combat.md](docs/methodology-combat.md).
 - **Provider mirrors**: Major data is from public ESI, EVE Ref mirrors (MER and
-  SDE), Zkillboard and the operator's own snapshots. Attribution and terms are
-  in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+  SDE), Zkillboard (API and R2Z2 daily archive) and the operator's own snapshots.
+  Attribution and terms are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Operations, backup and local cleanup
 
@@ -482,10 +570,18 @@ guidance, retention, release/security checklists and workspace hygiene.
 
 Highlights for local workspaces:
 
+- **Four SQLite files.** The default deployment uses the market database
+  (`EDEN_DB_DSN`) plus `-contracts`, `-industry` and `-combat` sibling files.
+  Back up all four `.db` files and any `-wal`/`-shm` sidecars together; a
+  monolithic database must be converted once with `go run ./cmd/splitdb`.
 - **Never delete a SQLite `-wal` file** without stopping the writer and
   checkpointing or confirming a complete backup; back up the main `.db` and
   any `-wal`/`-shm` sidecars consistently (or use SQLite `.backup`/`pg_dump`).
   Verify backups with `PRAGMA integrity_check` / a test restore.
+- **Archive cache.** Cached zKillboard raw archives live under
+  `EDEN_ZKILL_ARCHIVE_DIR` (default OS temp dir) and are kept for retries
+  without automatic cleanup; monitor disk use and prune old `raw-*.json` /
+  `index-*.json` files manually.
 - The audit found ignored local artifacts in this workspace (not tracked):
   the active `backend/eden-index.db` (~968 MB), an older `data/eden-index.db`
   (~512 MB), old binaries (`backend/eden-index.exe`,
@@ -513,8 +609,9 @@ Highlights for local workspaces:
    root filesystem, no Linux capabilities, memory/PID limits and a
    `/healthz`-based healthcheck that treats HTTP errors/503 as unhealthy.
 4. Sign in at `https://eden.example.com/admin`.
-5. Back up the `eden-data` volume (SQLite) or the `eden-pg` volume/PostgreSQL
-   with `pg_dump`; test a restore periodically.
+5. Back up the `eden-data` volume (all four SQLite files and sidecars) or the
+   `eden-pg` volume/PostgreSQL databases with `pg_dump`; test a restore
+   periodically.
 6. Follow [docs/OPERATIONS.md](docs/OPERATIONS.md) and
    [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 
@@ -553,7 +650,9 @@ Data and upstream credits (full details in
   mirrors of the CCP/Fenris Creations **Static Data Export (SDE)** JSONL
   archive and **Monthly Economic Report (MER)** archives.
 - **Zkillboard** (<https://zkillboard.com/>) — public system killboard
-  aggregates used for optional System Threat enrichment.
+  aggregates for optional System Threat enrichment, kill/related reference
+  resolution and the public R2Z2 daily full killmail archive used by automatic
+  Combat Intelligence imports (<https://zkillboard.com/api/docs/#archives>).
 - **EVE Contract Radar** — upstream inspiration for contract-mode valuation,
   risk and opportunity scoring; see notices for license/credit notes.
 - Open-source dependencies listed in `backend/go.mod` and

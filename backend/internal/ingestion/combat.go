@@ -59,9 +59,20 @@ type CombatImporter struct {
 }
 
 func NewCombatImporter(db *service.Database, esi *ESIClient, zk *ZkillClient, opt CombatOptions) *CombatImporter {
-	ci := &CombatImporter{DB: db, ESI: esi, Zkill: zk, Opt: opt}
-	if db != nil {
-		ci.Combat = service.NewCombat(db)
+	return newCombatImporter(service.SingleStore(db), esi, zk, opt)
+}
+
+func NewCombatImporterWithStores(stores *service.Stores, esi *ESIClient, zk *ZkillClient, opt CombatOptions) *CombatImporter {
+	return newCombatImporter(stores, esi, zk, opt)
+}
+
+func newCombatImporter(stores *service.Stores, esi *ESIClient, zk *ZkillClient, opt CombatOptions) *CombatImporter {
+	if stores == nil {
+		stores = &service.Stores{}
+	}
+	ci := &CombatImporter{DB: stores.Combat, ESI: esi, Zkill: zk, Opt: opt}
+	if stores.Combat != nil || stores.Market != nil {
+		ci.Combat = service.NewCombatWithStores(stores)
 	}
 	if ci.Combat != nil && opt.MaxKillmails > 0 {
 		ci.Combat.MaxKillmailsPerJob = opt.MaxKillmails

@@ -52,12 +52,13 @@ func (s *Server) industryOverview(w http.ResponseWriter, r *http.Request) {
 	if limit < 1 || limit > 50 {
 		limit = 10
 	}
-	imp, err := s.db.SDEImportStatus(r.Context())
+	stores := s.storeSet()
+	imp, err := stores.Industry.SDEImportStatus(r.Context())
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
-	indexRows, indexAt, err := s.db.IndustryIndexStatus(r.Context())
+	indexRows, indexAt, err := stores.Industry.IndustryIndexStatus(r.Context())
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -246,7 +247,7 @@ func (s *Server) industryMargin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	categories, _ := s.db.ListIndustryOpportunityCategories(r.Context(), regionID, profileID)
+	categories, _ := s.storeSet().Industry.ListIndustryOpportunityCategories(r.Context(), regionID, profileID)
 	if categories == nil {
 		categories = []string{}
 	}

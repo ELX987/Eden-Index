@@ -28,6 +28,7 @@ import (
 type Server struct {
 	cfg      *config.Config
 	db       *service.Database
+	stores   *service.Stores
 	analysis *service.Analysis
 	industry *service.Industry
 	combat   *service.Combat
@@ -65,10 +66,50 @@ type cacheEntry struct {
 	v  any
 }
 
-func NewServer(cfg *config.Config, db *service.Database, an *service.Analysis, ing *ingestion.Ingestor, w *ingestion.Worker) *Server {
-	return &Server{cfg: cfg, db: db, analysis: an, industry: service.NewIndustry(db), combat: service.NewCombat(db), ing: ing, worker: w, started: time.Now(),
+// NewServer wraps a single monolithic database as all four domain stores.
+// It accepts either the legacy (analysis, ingestor, worker) argument list or
+// the simplified (ingestor, worker) form; NewServerWithStores is preferred
+// for split deployments.
+func NewServer(cfg *config.Config, db *service.Database, args ...any) *Server {
+	var an *service.Analysis
+	var ing *ingestion.Ingestor
+	var w *ingestion.Worker
+	for _, arg := range args {
+		switch v := arg.(type) {
+		case *service.Analysis:
+			an = v
+		case *ingestion.Ingestor:
+			ing = v
+		case *ingestion.Worker:
+			w = v
+		}
+	}
+	s := NewServerWithStores(cfg, service.SingleStore(db), ing, w)
+	if an != nil {
+		s.analysis = an
+	}
+	return s
+}
+
+func NewServerWithStores(cfg *config.Config, stores *service.Stores, ing *ingestion.Ingestor, w *ingestion.Worker) *Server {
+	if stores == nil {
+		stores = &service.Stores{}
+	}
+	return &Server{cfg: cfg, db: stores.Market, stores: stores,
+		analysis: service.NewAnalysisWithStores(stores), industry: service.NewIndustryWithStores(stores),
+		combat: service.NewCombatWithStores(stores), ing: ing, worker: w, started: time.Now(),
 		auth:     newAdminAuth(cfg.AdminUser, cfg.AdminPassword, cfg.AdminToken),
 		inflight: make(chan struct{}, max(cfg.APIConcurrency, 1))}
+}
+
+func (s *Server) storeSet() *service.Stores {
+	if s.stores != nil {
+		return s.stores
+	}
+	if s.db != nil {
+		return service.SingleStore(s.db)
+	}
+	return &service.Stores{}
 }
 
 // Handler builds the HTTP handler tree.
@@ -430,13 +471,17 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	uptime := time.Since(s.started).Round(time.Second).String()
-	if err := s.db.Ping(ctx); err != nil {
+	uptimeSeconds := int64(time.Since(s.started).Seconds())
+	if err := s.storeSet().Ping(ctx); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "database": "unavailable", "error": "database unavailable", "uptime": uptime,
+			"ok": false, "database": "error", "error": "database unavailable",
+			"uptime": uptime, "uptime_seconds": uptimeSeconds,
 		})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "database": "ok", "uptime": uptime})
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "database": "ok", "uptime": uptime, "uptime_seconds": uptimeSeconds,
+	})
 }
 
 // esiServerStatus returns the cached Tranquility status. A stale value is
@@ -486,7 +531,7 @@ func (s *Server) cachedCounts(ctx context.Context) (map[string]int64, error) {
 		return c, nil
 	}
 	s.statusMu.Unlock()
-	c, err := s.db.Counts(ctx)
+	c, err := s.storeSet().Counts(ctx)
 	if err != nil {
 		return nil, err
 	}

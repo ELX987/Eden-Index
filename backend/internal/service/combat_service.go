@@ -747,8 +747,8 @@ func emptyRegionSummary(regionID int, regionName string, window int) RegionComba
 	}
 }
 
-func tradeContextQR(ctx context.Context, qr queryRunner, regionID int, regionName string, now time.Time) (float64, string, error) {
-	monthly, err := latestRegionFigureQR(ctx, qr, regionName, "trade_value")
+func tradeContextQR(ctx context.Context, marketQR queryRunner, regionID int, regionName string, now time.Time) (float64, string, error) {
+	monthly, err := latestRegionFigureQR(ctx, marketQR, regionName, "trade_value")
 	if err != nil {
 		return 0, "", err
 	}
@@ -761,7 +761,7 @@ func tradeContextQR(ctx context.Context, qr queryRunner, regionID int, regionNam
 	var histTotal float64
 	fromDay := now.AddDate(0, 0, -30).Format("2006-01-02")
 	toDay := now.Format("2006-01-02")
-	if err := qr.queryRow(ctx, `SELECT COALESCE(SUM(average*volume),0) FROM market_history
+	if err := marketQR.queryRow(ctx, `SELECT COALESCE(SUM(average*volume),0) FROM market_history
 		WHERE region_id=? AND day>=? AND day<=? AND outlier=0`, regionID, fromDay, toDay).Scan(&histTotal); err != nil {
 		return 0, "", err
 	}
@@ -795,8 +795,8 @@ func loadBestBaselineQR(ctx context.Context, qr queryRunner, regionID int) (*bas
 	return nil, nil
 }
 
-func regionSeriesRows(ctx context.Context, qr queryRunner, regionID int, regionName, fromDay, toDay, cutoff string) ([]RegionDailyRow, error) {
-	rows, err := qr.query(ctx, `SELECT day, kills, isk_destroyed, isk_dropped, battles, unique_pilots,
+func regionSeriesRows(ctx context.Context, combatQR, marketQR queryRunner, regionID int, regionName, fromDay, toDay, cutoff string) ([]RegionDailyRow, error) {
+	rows, err := combatQR.query(ctx, `SELECT day, kills, isk_destroyed, isk_dropped, battles, unique_pilots,
 		capital_losses, structure_losses, imported_kills, imported_isk_destroyed, imported_battles,
 		mer_kills, mer_isk_destroyed, source_coverage FROM combat_region_daily
 		WHERE region_id=? AND day>=? AND day<=? ORDER BY day`, regionID, fromDay, toDay)
@@ -831,7 +831,7 @@ func regionSeriesRows(ctx context.Context, qr queryRunner, regionID int, regionN
 		}
 		return r
 	}
-	irows, err := qr.query(ctx, `SELECT substr(occurred_at,1,10) AS day, COUNT(*), COALESCE(SUM(destroyed_isk),0),
+	irows, err := combatQR.query(ctx, `SELECT substr(occurred_at,1,10) AS day, COUNT(*), COALESCE(SUM(destroyed_isk),0),
 		COALESCE(SUM(dropped_isk),0), COUNT(DISTINCT battle_id),
 		COUNT(DISTINCT CASE WHEN victim_character_id > 0 THEN victim_character_id END),
 		COALESCE(SUM(CASE WHEN victim_ship_class IN ('capital','supercapital') THEN 1 ELSE 0 END),0),
@@ -865,7 +865,7 @@ func regionSeriesRows(ctx context.Context, qr queryRunner, regionID int, regionN
 		return nil, err
 	}
 	if regionName != "" {
-		mrows, err := qr.query(ctx, `SELECT day, metric, value FROM mer_series WHERE dataset='kills_region'
+		mrows, err := marketQR.query(ctx, `SELECT day, metric, value FROM mer_series WHERE dataset='kills_region'
 			AND k=? AND day>=? AND day<=? AND metric IN ('kills','isk_destroyed','isk_lost')`, regionName, fromDay, toDay)
 		if err != nil {
 			return nil, err
@@ -966,7 +966,7 @@ func (c *Combat) RegionCombatSummary(ctx context.Context, regionID int, windowDa
 	toDay := now.Format("2006-01-02")
 	cutoff := fromDay + "T00:00:00Z"
 	sum := emptyRegionSummary(regionID, regionName, windowDays)
-	series, err := regionSeriesRows(ctx, c.DB, regionID, regionName, fromDay, toDay, cutoff)
+	series, err := regionSeriesRows(ctx, c.DB, c.Market, regionID, regionName, fromDay, toDay, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -1032,11 +1032,11 @@ func (c *Combat) RegionCombatSummary(ctx context.Context, regionID int, windowDa
 		}
 	}
 	// Market/production context.
-	tradeDaily, tradeSource, err := tradeContextQR(ctx, c.DB, regionID, regionName, now)
+	tradeDaily, tradeSource, err := tradeContextQR(ctx, c.Market, regionID, regionName, now)
 	if err != nil {
 		return nil, err
 	}
-	produced, err := latestRegionFigureQR(ctx, c.DB, regionName, "produced_value")
+	produced, err := latestRegionFigureQR(ctx, c.Market, regionName, "produced_value")
 	if err != nil {
 		return nil, err
 	}

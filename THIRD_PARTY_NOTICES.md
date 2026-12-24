@@ -1,6 +1,6 @@
 # Third-party notices and attributions
 
-*Last verified: 2026-12-19.* This file covers the external data sources, upstream
+*Last verified: 2026-12-24.* This file covers the external data sources, upstream
 projects and dependencies used by Eden Index. Eden Index itself is released under
 the [MIT License](LICENSE).
 
@@ -64,11 +64,17 @@ these mirrors available. Please respect their bandwidth and terms; set
 
 Zkillboard enrichment reads the public Zkillboard statistics API and, for
 Combat & Battle Intelligence imports, resolves user-supplied zKillboard kill and
-related references to ESI killmail ids/hashes. Zkillboard data is aggregated
-community killboard data, not official CCP/Fenris Creations data, and its
-estimates are approximations. Eden Index is not affiliated with or endorsed by
-Zkillboard. Please keep requests polite and respect Zkillboard's terms; the
-shared `EDEN_ZKILL_RPS=1` limit applies to both features.
+related references to ESI killmail ids/hashes. Combat archive ingestion uses
+the public R2Z2 archive endpoints documented at
+<https://zkillboard.com/api/docs/#archives>
+(`r2z2.zkillboard.com/history/totals.json`, `/history/{date}.json` and
+`/history/raw/{date}.json`), cached for one day per the provider documentation,
+with a polite descriptive User-Agent, no excessive 404 polling and respect for
+`Retry-After`. Zkillboard and archive data is community killboard data, not
+official CCP/Fenris Creations data, and its estimates are approximations. Eden
+Index is not affiliated with or endorsed by Zkillboard. Please keep requests
+polite and respect Zkillboard's terms; the shared `EDEN_ZKILL_RPS=1` limit
+applies to the API-based features.
 
 ## EVE Contract Radar
 

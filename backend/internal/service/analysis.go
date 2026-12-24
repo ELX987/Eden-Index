@@ -24,7 +24,10 @@ func IsPlexType(typeID int) bool { return typeID == PlexTypeID }
 
 // Analysis implements the market analysis algorithms on top of Database.
 type Analysis struct {
-	DB *Database
+	DB        *Database
+	contracts *Database
+	industry  *Database
+	stores    *Stores
 
 	mu          sync.Mutex
 	groups      []MarketGroup
@@ -37,7 +40,16 @@ type Analysis struct {
 	cc contractCache // valued public contracts (contract_analysis.go)
 }
 
-func NewAnalysis(db *Database) *Analysis { return &Analysis{DB: db} }
+func NewAnalysis(db *Database) *Analysis {
+	return NewAnalysisWithStores(SingleStore(db))
+}
+
+func NewAnalysisWithStores(s *Stores) *Analysis {
+	if s == nil {
+		s = &Stores{}
+	}
+	return &Analysis{DB: s.Market, contracts: s.Contracts, industry: s.Industry, stores: s}
+}
 
 // MonthOf formats a time as 'YYYY-MM'.
 func MonthOf(t time.Time) string { return t.UTC().Format("2006-01") }

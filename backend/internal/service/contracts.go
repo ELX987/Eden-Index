@@ -587,6 +587,15 @@ func (d *Database) UpsertNames(ctx context.Context, names []EveName) error {
 	if len(names) == 0 {
 		return nil
 	}
+	if err := d.upsertNamesLocal(ctx, names); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "eve_names", func(peer *Database) error {
+		return peer.upsertNamesLocal(ctx, names)
+	})
+}
+
+func (d *Database) upsertNamesLocal(ctx context.Context, names []EveName) error {
 	tx, err := d.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -733,6 +742,15 @@ func (d *Database) AlertedContracts(ctx context.Context) (map[int64]bool, error)
 // InsertTypeNamesIfMissing stores names of item types that are not in the
 // market tree (they never overwrite existing rows).
 func (d *Database) InsertTypeNamesIfMissing(ctx context.Context, types []Type) error {
+	if err := d.insertTypeNamesIfMissingLocal(ctx, types); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "types", func(peer *Database) error {
+		return peer.insertTypeNamesIfMissingLocal(ctx, types)
+	})
+}
+
+func (d *Database) insertTypeNamesIfMissingLocal(ctx context.Context, types []Type) error {
 	for _, t := range types {
 		if _, err := d.exec(ctx, `INSERT INTO types (type_id, name) VALUES (?,?) ON CONFLICT (type_id) DO NOTHING`, t.TypeID, t.Name); err != nil {
 			return err

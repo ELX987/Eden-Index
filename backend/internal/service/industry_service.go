@@ -15,7 +15,8 @@ import (
 // and price snapshots shared by cost, tree, history, opportunity and plan
 // calculations.
 type Industry struct {
-	DB *Database
+	DB     *Database
+	Market *Database
 
 	mu         sync.Mutex
 	graph      *IndustryGraph
@@ -31,7 +32,14 @@ type priceCacheEntry struct {
 }
 
 func NewIndustry(db *Database) *Industry {
-	return &Industry{DB: db, priceCache: map[int]priceCacheEntry{}}
+	return NewIndustryWithStores(SingleStore(db))
+}
+
+func NewIndustryWithStores(s *Stores) *Industry {
+	if s == nil {
+		s = &Stores{}
+	}
+	return &Industry{DB: s.Industry, Market: s.Market, priceCache: map[int]priceCacheEntry{}}
 }
 
 // Invalidate drops cached graph and prices (used after an SDE or snapshot job).
@@ -71,7 +79,7 @@ func (ind *Industry) GlobalPrices(ctx context.Context) (map[int]GlobalPrice, err
 		return g, nil
 	}
 	ind.mu.Unlock()
-	rows, err := ind.DB.query(ctx, `SELECT type_id, COALESCE(adjusted_price,0), COALESCE(average_price,0) FROM types
+	rows, err := ind.Market.query(ctx, `SELECT type_id, COALESCE(adjusted_price,0), COALESCE(average_price,0) FROM types
 		WHERE adjusted_price IS NOT NULL OR average_price IS NOT NULL`)
 	if err != nil {
 		return nil, err
@@ -111,9 +119,9 @@ func (ind *Industry) LivePrices(ctx context.Context, locationID int) (map[int]Pr
 	var snaps []Snapshot
 	var err error
 	if _, ok := HubByID(locationID); ok {
-		snaps, err = ind.DB.CurrentHubSnapshots(ctx, locationID, nil)
+		snaps, err = ind.Market.CurrentHubSnapshots(ctx, locationID, nil)
 	} else {
-		snaps, err = ind.DB.CurrentSnapshotsForRegion(ctx, locationID)
+		snaps, err = ind.Market.CurrentSnapshotsForRegion(ctx, locationID)
 	}
 	if err != nil {
 		return nil, err
@@ -122,7 +130,7 @@ func (ind *Industry) LivePrices(ctx context.Context, locationID int) (map[int]Pr
 		// Fallback chain: use Jita 4-4 / The Forge prices when the requested
 		// location has no snapshot yet.
 		if _, ok := HubByID(ReferenceHub); ok {
-			snaps, err = ind.DB.CurrentHubSnapshots(ctx, ReferenceHub, nil)
+			snaps, err = ind.Market.CurrentHubSnapshots(ctx, ReferenceHub, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -164,7 +172,7 @@ func quoteFromSnapshot(s Snapshot) PriceQuote {
 // LatestSnapshotDay returns the newest snapshot day for a region or hub.
 func (ind *Industry) LatestSnapshotDay(ctx context.Context, locationID int) string {
 	var day sql.NullString
-	_ = ind.DB.queryRow(ctx, `SELECT MAX(day) FROM market_snapshots WHERE region_id=?`, locationID).Scan(&day)
+	_ = ind.Market.queryRow(ctx, `SELECT MAX(day) FROM market_snapshots WHERE region_id=?`, locationID).Scan(&day)
 	if day.String != "" {
 		return day.String
 	}
@@ -639,7 +647,7 @@ func (ind *Industry) History(ctx context.Context, req IndustryCostRequest, days 
 		}
 	}
 	reach := reachableTypes(g, typeID)
-	dayRows, err := ind.DB.SnapshotRowsForTypes(ctx, req.LocationID, reach, fromDay)
+	dayRows, err := ind.Market.SnapshotRowsForTypes(ctx, req.LocationID, reach, fromDay)
 	if err != nil {
 		return nil, err
 	}
@@ -864,7 +872,7 @@ func (ind *Industry) Forecast(ctx context.Context, req IndustryCostRequest, hori
 		return nil, err
 	}
 	// Stored prediction for the output type/region.
-	predRows, _ := ind.DB.PredictionsForTypes(ctx, base.RegionID, []int{base.TypeID})
+	predRows, _ := ind.Market.PredictionsForTypes(ctx, base.RegionID, []int{base.TypeID})
 	pred := predRows[base.TypeID]
 	predSell := base.Market.SellP5
 	low, high := base.Market.SellP5, base.Market.SellP5
@@ -882,7 +890,7 @@ func (ind *Industry) Forecast(ctx context.Context, req IndustryCostRequest, hori
 	}
 	// Input predictions for reachable recipe inputs in the profile region.
 	inputTypes := forecastInputTypes(g, base.TypeID)
-	inputPreds, _ := ind.DB.PredictionsForTypes(ctx, base.RegionID, inputTypes)
+	inputPreds, _ := ind.Market.PredictionsForTypes(ctx, base.RegionID, inputTypes)
 	mid, low80, high80, low95, high95 := map[int]ForecastPrice{}, map[int]ForecastPrice{}, map[int]ForecastPrice{}, map[int]ForecastPrice{}, map[int]ForecastPrice{}
 	inputsWithForecast := 0
 	for _, tid := range inputTypes {

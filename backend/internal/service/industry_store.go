@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+const sdeTypeUpsertSQL = `INSERT INTO sde_types
+	(type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume, time_bonus_per_level, portion_size, published,
+	 base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT (type_id) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, group_name=excluded.group_name,
+	category_id=excluded.category_id, category_name=excluded.category_name, volume=excluded.volume,
+	packaged_volume=excluded.packaged_volume, time_bonus_per_level=excluded.time_bonus_per_level, portion_size=excluded.portion_size, published=excluded.published,
+	base_price=excluded.base_price, tech_level=excluded.tech_level, meta_group_id=excluded.meta_group_id,
+	meta_level=excluded.meta_level, market_group_id=excluded.market_group_id, special_edition=excluded.special_edition`
+
+const sdePublishedTypeInsertSQL = `INSERT INTO types (type_id, name, volume, packaged_volume) VALUES (?,?,?,?)
+	ON CONFLICT (type_id) DO NOTHING`
+
 // ReplaceSDE atomically replaces the recipe graph with a new SDE import.
 // Existing market tables are untouched; type names are inserted when absent so
 // blueprints/products that ESI does not name are still searchable.
@@ -26,23 +39,14 @@ func (d *Database) ReplaceSDE(ctx context.Context, imp SDEImport, types []SDETyp
 		now = time.Now().UTC().Format(time.RFC3339)
 	}
 	for _, t := range types {
-		_, err := tx.ExecContext(ctx, d.rebind(`INSERT INTO sde_types
-			(type_id, name, group_id, group_name, category_id, category_name, volume, packaged_volume, time_bonus_per_level, portion_size, published,
-			 base_price, tech_level, meta_group_id, meta_level, market_group_id, special_edition)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT (type_id) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, group_name=excluded.group_name,
-			category_id=excluded.category_id, category_name=excluded.category_name, volume=excluded.volume,
-			packaged_volume=excluded.packaged_volume, time_bonus_per_level=excluded.time_bonus_per_level, portion_size=excluded.portion_size, published=excluded.published,
-			base_price=excluded.base_price, tech_level=excluded.tech_level, meta_group_id=excluded.meta_group_id,
-			meta_level=excluded.meta_level, market_group_id=excluded.market_group_id, special_edition=excluded.special_edition`),
+		_, err := tx.ExecContext(ctx, d.rebind(sdeTypeUpsertSQL),
 			t.TypeID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.CategoryName, t.Volume, t.PackagedVolume, t.TimeBonusPerLevel, t.PortionSize,
 			boolInt(t.Published), t.BasePrice, t.TechLevel, t.MetaGroupID, t.MetaLevel, t.MarketGroupID, boolInt(t.SpecialEdition))
 		if err != nil {
 			return err
 		}
 		if t.Published && t.Name != "" {
-			_, err = tx.ExecContext(ctx, d.rebind(`INSERT INTO types (type_id, name, volume, packaged_volume) VALUES (?,?,?,?)
-				ON CONFLICT (type_id) DO NOTHING`), t.TypeID, t.Name, t.Volume, t.PackagedVolume)
+			_, err = tx.ExecContext(ctx, d.rebind(sdePublishedTypeInsertSQL), t.TypeID, t.Name, t.Volume, t.PackagedVolume)
 			if err != nil {
 				return err
 			}
@@ -81,6 +85,37 @@ func (d *Database) ReplaceSDE(ctx context.Context, imp SDEImport, types []SDETyp
 		(build, source, checksum, imported_at, blueprint_count, recipe_count, type_count, notes)
 		VALUES (?,?,?,?,?,?,?,?)`), imp.Build, imp.Source, imp.Checksum, now, imp.BlueprintCount, imp.RecipeCount, imp.TypeCount, imp.Notes); err != nil {
 		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "sde_types", func(peer *Database) error {
+		return peer.replaceSDERefLocal(ctx, types)
+	})
+}
+
+// replaceSDERefLocal mirrors the SDE reference rows (sde_types and published
+// type names) onto a peer database without touching peer recipes or imports.
+func (d *Database) replaceSDERefLocal(ctx context.Context, types []SDEType) error {
+	tx, err := d.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sde_types"); err != nil {
+		return err
+	}
+	for _, t := range types {
+		if _, err := tx.ExecContext(ctx, d.rebind(sdeTypeUpsertSQL),
+			t.TypeID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.CategoryName, t.Volume, t.PackagedVolume, t.TimeBonusPerLevel, t.PortionSize,
+			boolInt(t.Published), t.BasePrice, t.TechLevel, t.MetaGroupID, t.MetaLevel, t.MarketGroupID, boolInt(t.SpecialEdition)); err != nil {
+			return err
+		}
+		if t.Published && t.Name != "" {
+			if _, err := tx.ExecContext(ctx, d.rebind(sdePublishedTypeInsertSQL), t.TypeID, t.Name, t.Volume, t.PackagedVolume); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }

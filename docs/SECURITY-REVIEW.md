@@ -2,8 +2,9 @@
 
 *Reviewed 2026-10-18 before the first public deployment; refreshed 2026-12-24
 for Industry Intelligence completion (sourcing/forecast/contract BPC value),
-Combat & Battle Intelligence imports, SDE solar-system data and CI/dependency
-changes.*
+Combat & Battle Intelligence imports, automatic daily zKillboard R2Z2 archive
+ingestion, the four-database split (market/contracts/industry/combat) with the
+`splitdb` migration tool, SDE solar-system data and CI/dependency changes.*
 
 Eden Index is a read-mostly public website. It has no visitor accounts, no
 payments and no private EVE data. Only public Fenris Creations (FC, formerly
@@ -50,6 +51,8 @@ attacker.
 | 20 | **Sensitive data in logs/query strings** | Existing residual | Access logging is limited to slow (>500 ms) or failed calls, but logs the full request URI (including query strings such as search terms or type lists). No client IP is logged there; admin login logs IP/username. Request bodies (appraisal text, plan inputs) are not logged. `/admin/logs` is admin-only. | Low / Low. Avoid secrets in query strings; redact query values in future logging changes. |
 | 21 | **Health endpoint information** | New `/healthz` | `/healthz` (and the legacy `/api/v1/health` alias) run a 2 s database ping and return only `ok`, `database` status and uptime, with HTTP 200 or 503; no error details, credentials or internal topology. Intended for Docker/reverse-proxy probes. | Very low |
 | 22 | **Combat import abuse** (SSRF, unbounded fetches, memory/storage exhaustion, provider rate-limit burn) | New public POST `/api/v1/battles/import` | Request bodies are capped at 512 KiB, killmails per job at `EDEN_COMBAT_IMPORT_LIMIT` (default 2000), references are parsed locally and only allowlisted hosts are ever fetched: the configured ESI base with a strict `/killmails/{id}/{hash}` path and the configured Zkillboard base with numeric `killID`/`related` paths. Arbitrary URLs are rejected with a job error and never dialed. Zkillboard resolution is capped (250 lookups/job) and uses the shared `EDEN_ZKILL_RPS` limiter; ESI fetches use the shared throttled `ESIClient` with bounded worker concurrency. Imports run asynchronously with progress/error reporting, sanitize/truncate stored strings, cap raw audit payloads (gzip+base64, 30-day TTL, pruned by the `combat` job) and are rate-limited (10 tokens). Only public unauthenticated ESI routes are used; no secrets or private data. Residual: a determined visitor can queue multiple jobs; pending jobs are bounded per scheduled run and each fails on invalid input. | Low / Medium |
+| 23 | **zKillboard archive ingestion** (untrusted downloads, disk/memory exhaustion, provider abuse) | New scheduled `combat-archive` job | Requests use fixed allowlisted hosts (`r2z2.zkillboard.com`, configurable via `EDEN_ZKILL_ARCHIVE_BASE`), dates are validated as `YYYYMMDD`, and no user-supplied URLs are accepted. The parser streams the raw archive with a 200,000 entries/day guard; downloads are capped at 512 MiB (`EDEN_ZKILL_ARCHIVE_MAX_BYTES`), cached local files are written atomically (temp + rename), retries/backoff honor `Retry-After`, and catch-up is bounded (max days per run, 5-year span guard). Requests use the shared descriptive `EDEN_USER_AGENT`; names resolve via public ESI only; no credentials or private data are involved. Archive data is treated as untrusted input and parsed/validated with caps. Residual: cached raw/index files accumulate on disk without automatic pruning, so disk usage is bounded by operator cache management. | Low / Medium |
+| 24 | **Database lock contention and failure blast radius** | Single monolithic SQLite/PostgreSQL database | Data is split into four domain databases (market, contracts, industry, combat) with separate handles, replicated reference tables and no cross-database SQL joins. Per-domain write isolation reduces SQLite lock contention between long market snapshot work and combat/contract ingestion, and per-domain failure blast radius is smaller (a corrupt or unavailable domain database does not take the whole schema with it). Each domain migrates its own schema; no cross-domain transactions are needed. Backups must cover all four databases and SQLite sidecars. | Low / Medium |
 
 ## What remains your responsibility when hosting
 
@@ -67,13 +70,14 @@ attacker.
   `EDEN_TRUST_PROXY=1` only behind that proxy.
 - **Patching.** Rebuild the image regularly (`docker compose build --pull`) to
   pick up Alpine, Go and Node security fixes.
-- **Backups.** Back up the database with the checks in
-  [OPERATIONS.md](OPERATIONS.md): checkpoint/verify SQLite, copy sidecars
-  consistently, use `pg_dump` for PostgreSQL, and test restores. The database is
-  rebuildable from public data, but MER backfill, history and SDE imports take
-  time.
+- **Backups.** Back up all four domain databases with the checks in
+  [OPERATIONS.md](OPERATIONS.md): checkpoint/verify each SQLite file, copy all
+  four files and their sidecars consistently, use `pg_dump` for each PostgreSQL
+  database, and test restores. The databases are rebuildable from public data,
+  but MER backfill, history, SDE and archive imports take time.
 - **Provider etiquette.** Keep `EDEN_USER_AGENT` pointing at a real contact and
-  respect ESI, EVE Ref, Zkillboard and MER mirror rate limits/terms.
+  respect ESI, EVE Ref, Zkillboard (API and R2Z2 archive) and MER mirror rate
+  limits/terms. Keep the archive cache directory's disk usage in check.
 
 ## Overall likelihood of a disruptive security event
 

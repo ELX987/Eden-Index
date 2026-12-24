@@ -15,4 +15,5 @@ export const JOB_HELP = {
   zkill: 'Folds public Zkillboard activity into vulnerability scores for high-scoring systems.',
   industry: 'Refreshes ESI industry cost indices and precomputed build-margin rankings for manufacturing and invention.',
   combat: 'Refreshes insurance prices from ESI, processes queued battle imports, revalues recent battles, rebuilds regional combat baselines and daily battle rollups.',
+  'combat-archive': 'Pulls zKillboard daily full killmail archives from R2Z2, then groups, values and rolls them up into battles; retries failed days and catches up after downtime.',
 }

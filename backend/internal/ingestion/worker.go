@@ -19,19 +19,20 @@ import (
 
 // Job names.
 const (
-	JobStatic      = "static"
-	JobSnapshots   = "snapshots"
-	JobHistory     = "history"
-	JobPrices      = "prices"
-	JobRollup      = "rollup"
-	JobContracts   = "contracts"
-	JobSweep       = "sweep"
-	JobCrossmarket = "crossmarket"
-	JobPrediction  = "prediction"
-	JobZkill       = "zkill"
-	JobIndustry    = "industry"
-	JobSDE         = "sde"
-	JobCombat      = "combat"
+	JobStatic        = "static"
+	JobSnapshots     = "snapshots"
+	JobHistory       = "history"
+	JobPrices        = "prices"
+	JobRollup        = "rollup"
+	JobContracts     = "contracts"
+	JobSweep         = "sweep"
+	JobCrossmarket   = "crossmarket"
+	JobPrediction    = "prediction"
+	JobZkill         = "zkill"
+	JobIndustry      = "industry"
+	JobSDE           = "sde"
+	JobCombat        = "combat"
+	JobCombatArchive = "combat-archive"
 )
 
 // JobInfo describes a scheduled job for the status API.
@@ -65,6 +66,7 @@ type Worker struct {
 	DB       *service.Database
 	History  *HistoryQueue
 
+	stores         *service.Stores
 	snapshotRetain int
 	alertWebhook   string
 	zkill          *ZkillClient
@@ -108,14 +110,37 @@ type Options struct {
 	IndustryRegions  []int
 	IndustryProfiles []string
 
-	Combat         *CombatImporter // nil disables the scheduled combat import/rollup job
-	CombatInterval time.Duration   // 0 disables the combat job
+	Combat                *CombatImporter       // nil disables the scheduled combat import/rollup job
+	CombatInterval        time.Duration         // 0 disables the combat job
+	CombatArchive         *ZkillArchiveImporter // nil disables the daily zKillboard archive job
+	CombatArchiveInterval time.Duration         // 0 disables the archive job
 }
 
 func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
+	return NewWorkerWithStores(ing, service.SingleStore(db), opt)
+}
+
+func NewWorkerWithStores(ing *Ingestor, stores *service.Stores, opt Options) *Worker {
+	if stores == nil {
+		if ing != nil {
+			stores = ing.storeSet()
+		}
+		if stores == nil {
+			stores = &service.Stores{}
+		}
+	}
+	if ing != nil {
+		ing.Stores = stores
+		ing.DB = stores.Market
+	}
+	db := stores.Market
+	if db == nil && ing != nil {
+		db = ing.DB
+	}
 	w := &Worker{
 		Ingestor:       ing,
 		DB:             db,
+		stores:         stores,
 		snapshotRetain: opt.SnapshotRetain,
 		alertWebhook:   opt.AlertWebhook,
 		zkill:          opt.Zkill,
@@ -174,6 +199,9 @@ func NewWorker(ing *Ingestor, db *service.Database, opt Options) *Worker {
 	if opt.Combat != nil && opt.CombatInterval > 0 {
 		w.add(JobCombat, opt.CombatInterval, opt.Combat.RunScheduled)
 	}
+	if opt.CombatArchive != nil && opt.CombatArchiveInterval > 0 {
+		w.add(JobCombatArchive, opt.CombatArchiveInterval, opt.CombatArchive.Run)
+	}
 	regions, profiles := opt.IndustryRegions, opt.IndustryProfiles
 	w.add(JobIndustry, 24*time.Hour, func(ctx context.Context, rep JobReporter) error {
 		if err := w.Ingestor.RunIndustryIndices(ctx, rep); err != nil {
@@ -206,17 +234,35 @@ func (w *Worker) runContracts(ctx context.Context, rep JobReporter, opt Contract
 	return nil
 }
 
+func (w *Worker) storeSet() *service.Stores {
+	if w == nil {
+		return nil
+	}
+	if w.stores != nil {
+		return w.stores
+	}
+	if w.DB == nil {
+		return nil
+	}
+	return service.SingleStore(w.DB)
+}
+
 // alertContracts posts new low-risk contract opportunities above minProfit to
 // the webhook, once per contract.
 func (w *Worker) alertContracts(ctx context.Context, rep JobReporter, minProfit float64) {
-	an := service.NewAnalysis(w.DB)
+	stores := w.storeSet()
+	if stores == nil || stores.Contracts == nil {
+		rep.Error("contract alerts", errors.New("contracts database is not configured"))
+		return
+	}
+	an := service.NewAnalysisWithStores(stores)
 	opps, _, err := an.ContractOpportunities(ctx, service.OpportunityFilter{ContractParams: service.DefaultContractParams(),
 		Types: []string{"item_exchange", "auction"}, MinProfit: minProfit, MaxRisk: 40, MaxMargin: 300, Sort: "profit", Limit: 50})
 	if err != nil {
 		rep.Error("contract alerts", err)
 		return
 	}
-	done, err := w.DB.AlertedContracts(ctx)
+	done, err := stores.Contracts.AlertedContracts(ctx)
 	if err != nil {
 		rep.Error("contract alerts", err)
 		return
@@ -241,7 +287,7 @@ func (w *Worker) alertContracts(ctx context.Context, rep JobReporter, minProfit 
 		}
 		sent = append(sent, o.ContractID)
 	}
-	if err := w.DB.MarkContractsAlerted(ctx, sent); err != nil {
+	if err := stores.Contracts.MarkContractsAlerted(ctx, sent); err != nil {
 		rep.Error("contract alerts", err)
 	}
 }

@@ -5,6 +5,24 @@ battles, values them against Eden Index's own regional order-book data, and
 places each fight in its regional economic context. It is descriptive analysis
 of public data, not a military recommendation or an official leaderboard.
 
+## Database layout
+
+Combat tables (`battles`, `battle_killmails`, `killmail_items`,
+`battle_participants`, `battle_valuations`, `battle_impact`,
+`combat_region_daily`, `combat_baselines`, `combat_import_jobs`,
+`combat_raw_payloads`, `insurance_prices`) live in the **combat** database
+(`EDEN_COMBAT_DSN`, default sibling `eden-index-combat.db`). Combat services
+write there, and read market snapshots, monthly averages, MER series,
+`market_history`, `sde_types`, `eve_names` and other shared reference data from
+the **market** database (`EDEN_DB_DSN`) through separate database handles.
+There are no cross-database SQL joins; shared reference tables (`regions`,
+`types`, `solar_systems`, `eve_names`, `sde_types`, plus a small per-database
+`kv`) are replicated in each domain database and kept in sync on write. This
+keeps SQLite readers and writers isolated per domain, so a long market snapshot
+query or write does not block combat imports or contract scans. See
+[README Database architecture](../README.md#database-architecture) and
+[OPERATIONS.md](OPERATIONS.md).
+
 ## Sources and provenance
 
 | Source | Used for | Notes |
@@ -13,15 +31,17 @@ of public data, not a military recommendation or an official leaderboard.
 | EVE ESI `/insurance/prices/` | Per-hull basic/standard/bronze/silver/gold/platinum insurance cost and payout. | Refreshed by the `combat` job and cached in `insurance_prices`. |
 | EVE ESI `/universe/names/` | Pilot, corporation, alliance, system and type names. | Resolved during import when the importer is available; stored in `eve_names` and on participant/killmail rows. |
 | Zkillboard public API | Reference resolution (kill URL → hash, related system/time window → killmail ids/hashes). | Same polite rate limit as the System Threat enrichment (`EDEN_ZKILL_RPS`, default 1 rps). |
+| Zkillboard R2Z2 daily archive (`r2z2.zkillboard.com`) | Automatic daily full killmail import (`combat-archive`): daily counts, compact id→hash index and raw ESI-shape killmails. | Public archive endpoints documented at <https://zkillboard.com/api/docs/#archives>; see [Daily zKillboard archive ingestion](#daily-zkillboard-archive-ingestion). |
 | Manual import | ESI-format killmail JSON payloads, `killmail_id,hash` CSV rows, or `id:hash` references. | Bounded request size and killmail count; no arbitrary URLs are fetched. |
-| MER (`battles`, `kills_region`, `region_figures`) | Historical battle baselines, regional kill totals, trade and production context. | Stored in `mer_series` by the MER importer. |
+| MER (`battles`, `kills_region`, `region_figures`) | Historical battle baselines, regional kill totals, trade and production context. | Stored in `mer_series` by the MER importer (market database). |
 | Eden Index market data | Item and hull valuation, trade depth, liquidity. | `market_snapshots`, `snapshot_monthly`, `types` (CCP average/adjusted prices) and `sde_types`. |
 
 Ads and third-party killboard pages are not scraped. External requests are made
-only to the configured ESI base and Zkillboard base, using documented public
-routes, with the shared throttling, retry and rate-limit handling. Raw provider
-responses kept for audit (`combat_raw_payloads`) are gzip-compressed and pruned
-after their retention window.
+only to the configured ESI base, Zkillboard base and the configured R2Z2 archive
+base, using documented public routes, with the retry, backoff and rate-limit
+handling described in this document. Raw provider responses kept for audit
+(`combat_raw_payloads`) are gzip-compressed and pruned after their retention
+window.
 
 ## Import pipeline
 
@@ -180,6 +200,98 @@ by the API and shown on the battle page.
   capital and supercapital victim hulls; `structure_losses` counts structure
   victims.
 
+## Daily zKillboard archive ingestion
+
+The scheduled `combat-archive` job (worker job name for API/admin status) pulls
+zKillboard's daily full killmail archive from R2Z2 as documented at
+<https://zkillboard.com/api/docs/#archives>:
+
+- `GET https://r2z2.zkillboard.com/history/totals.json` — daily killmail counts
+  per UTC date (cached for one day per the provider docs).
+- `GET https://r2z2.zkillboard.com/history/{YYYYMMDD}.json` — compact killmail
+  id → hash index, used for hashes and provenance.
+- `GET https://r2z2.zkillboard.com/history/raw/{YYYYMMDD}.json` — daily full
+  raw killmail archive: a JSON object keyed by killmail id whose entries are in
+  ESI killmail shape (victim, items, attackers). It is streamed into a cache
+  file under the configured size cap.
+
+### Scheduling and state
+
+During a run the job targets the most recent completed UTC day (yesterday).
+By default it runs daily going forward from the first run; set
+`EDEN_ZKILL_ARCHIVE_START=YYYYMMDD` to backfill from a chosen UTC day. Catch-up
+is bounded: each run processes at most `EDEN_ZKILL_ARCHIVE_MAX_DAYS` missing
+days (default 2, allowed 1..30), with an overall 5-year span guard. Only days
+that have fully elapsed in UTC are imported.
+
+The job has a fast path: once yesterday's day marker is recorded, hourly runs
+return without making any network request. If `totals.json` has no count for a
+recent day, the day stays pending without probing the raw archive or index
+(avoiding 404 spam); explicit zero totals are recorded as `empty`. Downloaded
+archives and indexes are cached under `EDEN_ZKILL_ARCHIVE_DIR` (default: OS
+temp directory, `eden-zkill-archives`) for retries, and
+`EDEN_ZKILL_ARCHIVE_MAX_BYTES` (default 512 MiB) caps each raw download.
+
+### Processing
+
+Raw archive entries are streamed, validated and parsed (bad entries are skipped
+with warnings and counted), hashes are attached from the compact index, and
+entity names are resolved via ESI `/universe/names` in chunks and stored in
+`eve_names` when ESI is available. Valid killmails are grouped per solar system
+and imported through the existing automatic battle builder
+(`ImportKillmailsNoRollup` path), so the standard 15-minute/4-hour
+participant-component grouping, skirmish threshold, global killmail
+dedupe/merge, valuation cascade, insurance bounds, versioned valuations and
+impact scoring all apply. After a day is imported the job runs the baseline
+refresh and regional rollup once (best-effort); the hourly `combat` job
+continues rollups and recent revaluation.
+
+### Safeguards, retries and idempotency
+
+- Requests go only to the configured allowlisted base (default
+  `https://r2z2.zkillboard.com`); dates are validated as `YYYYMMDD` and no
+  user-supplied URLs are fetched.
+- Downloads use the configured descriptive `EDEN_USER_AGENT`; there are 3
+  attempts on `429`/`5xx` honoring `Retry-After` (capped), while `404` returns a
+  clear "archive not available" error without retrying.
+- Cached files are written atomically (temp file + rename); the streaming
+  parser enforces a 200,000 entries/day guard and the raw download cap bounds
+  file size.
+- Completed days are recorded in KV keys `zkill_archive_day:YYYYMMDD` (JSON
+  result), `zkill_archive_last_day` and `zkill_archive_start`; failures are
+  recorded at `zkill_archive_error:YYYYMMDD` and retried on the next run.
+  Killmail-level dedupe makes retries and overlapping imports safe.
+
+### Configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `EDEN_NO_COMBAT_ARCHIVE` | *(empty)* | Disables the scheduled archive job. |
+| `EDEN_COMBAT_ARCHIVE_INTERVAL` | `1h` | Archive job interval; `0` disables. |
+| `EDEN_ZKILL_ARCHIVE_BASE` | `https://r2z2.zkillboard.com` | Archive base URL. |
+| `EDEN_ZKILL_ARCHIVE_DIR` | *(empty → OS temp dir)* | Cache directory for raw archives and indexes. |
+| `EDEN_ZKILL_ARCHIVE_START` | *(empty)* | Optional `YYYYMMDD` start day for backfill. |
+| `EDEN_ZKILL_ARCHIVE_MAX_DAYS` | `2` | Max missing days per run (`1..30`). |
+| `EDEN_ZKILL_ARCHIVE_MAX_BYTES` | `512 MiB` | Per-download raw archive size cap. |
+
+`EDEN_NO_ZKILL` disables zKillboard entirely (including the archive), and
+`EDEN_NO_COMBAT` disables the scheduled combat and archive jobs. On-demand Battle
+Import still works when scheduled jobs are disabled. Run the job once with
+`go run ./cmd -run combat-archive`; with `EDEN_ZKILL_ARCHIVE_START` it processes
+up to `EDEN_ZKILL_ARCHIVE_MAX_DAYS` missing days per invocation.
+
+### Limitations
+
+- The raw archive lacks zKillboard's own `zkb` metadata (for example fitted
+  value, points or NPC flags); valuations come from Eden Index's own market
+  cascade, and hashes come from the compact daily index.
+- The raw archive reflects zKillboard's known killmails; kills never seen by
+  zKillboard are absent, and temporary provider gaps appear as missing days or
+  count mismatches until the provider catches up.
+- Only days fully elapsed in UTC are imported, initial backfill is bounded per
+  run, and cached raw/index files are kept for retries without automatic
+  pruning, so disk usage must be managed by the operator.
+
 ## API reference
 
 | Endpoint | Purpose |
@@ -220,9 +332,12 @@ by the API and shown on the battle page.
 
 ## Schema additions
 
+Combat tables live in the combat database:
 `battles`, `battle_killmails`, `killmail_items`, `battle_participants`,
 `battle_valuations`, `battle_impact`, `combat_region_daily`, `combat_baselines`,
-`combat_import_jobs`, `combat_raw_payloads`, `insurance_prices`.
+`combat_import_jobs`, `combat_raw_payloads`, `insurance_prices`. Shared
+reference tables (including `eve_names`, `solar_systems`, `regions` and `types`)
+are replicated in the combat database for lookups.
 
 ## Jobs
 
@@ -231,3 +346,9 @@ refreshes ESI insurance prices when stale, processes queued import jobs left by
 a restart, runs the regional rollup and baseline refresh, and revalues a bounded
 number of recent battles (`EDEN_COMBAT_REFRESH_DAYS`,
 `EDEN_COMBAT_REFRESH_LIMIT`). `go run ./cmd -run combat` runs it once.
+
+The scheduled `combat-archive` job (default every hour,
+`EDEN_COMBAT_ARCHIVE_INTERVAL=1h`; disabled by `EDEN_NO_COMBAT_ARCHIVE`,
+`EDEN_NO_ZKILL` or `EDEN_NO_COMBAT`) imports completed UTC days from the
+zKillboard R2Z2 archive with the fast path described above.
+`go run ./cmd -run combat-archive` runs it once.

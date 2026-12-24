@@ -1,12 +1,13 @@
 # Operations and repository hygiene guide
 
-*Last verified: 2026-12-19.* See the [README](../README.md) for setup and the
+*Last verified: 2026-12-24.* See the [README](../README.md) for setup and the
 [security review](SECURITY-REVIEW.md) for the threat model.
 
 Eden Index is a single Go process that serves the API, the built frontend (when
 present) and an in-process ingestion scheduler. There is no Redis or external
-queue. By default it uses a SQLite file; PostgreSQL is supported with
-`EDEN_DB_DRIVER=postgres`.
+queue. By default it uses four SQLite files (market, contracts, industry and
+combat); PostgreSQL is supported with `EDEN_DB_DRIVER=postgres` and four
+explicit database DSNs. See [Database files](#database-files) below.
 
 ## Configuration and process model
 
@@ -21,14 +22,67 @@ queue. By default it uses a SQLite file; PostgreSQL is supported with
 - **`EDEN_BIND` and `EDEN_PORT` are Docker Compose host-port variables only**
   (`${EDEN_BIND:-0.0.0.0}:${EDEN_PORT:-8080}:8080`); the Go binary ignores
   them. The container always listens on `:8080`.
-- Run **one writer/scheduler process per SQLite database**. Multiple processes
-  writing the same SQLite file will contend and duplicate scheduled work. To
-  run a read-only API instance for maintenance, set `EDEN_NO_INGEST=1` and
-  point it at a copy, not the live file.
+- Run **one writer/scheduler process per SQLite database set**. Multiple
+  processes writing the same SQLite files will contend and duplicate scheduled
+  work. To run a read-only API instance for maintenance, set `EDEN_NO_INGEST=1`
+  and point it at a copy of all four files, not the live set.
 - One-off jobs can be run with `cd backend && go run ./cmd -run <job>` or the
   built binary with `-run <job>`. `-print-schema postgres` prints the
   PostgreSQL schema; `database/schema.sql` must match it (checked in CI).
 - Schema migrations run automatically on startup. Back up before upgrading.
+
+## Database files
+
+Eden Index uses four separate databases:
+
+| Domain | Env | SQLite default (derived from `EDEN_DB_DSN=eden-index.db`) | Main tables |
+|---|---|---|---|
+| **market** | `EDEN_DB_DSN` | `eden-index.db` | core market data, MER/economics, predictions, System Threat, alerts, `job_runs`, `ingest_errors`; high-volume time series (`market_snapshots`, `snapshot_monthly`, `market_history`, `mer_series`, `type_predictions`, etc.) |
+| **contracts** | `EDEN_CONTRACTS_DSN` | `eden-index-contracts.db` | public contracts, contract items, values, daily contract index |
+| **industry** | `EDEN_INDUSTRY_DSN` | `eden-index-industry.db` | SDE recipe graph, system cost indices, opportunity rankings |
+| **combat** | `EDEN_COMBAT_DSN` | `eden-index-combat.db` | battles, killmails, items, participants, valuations, impact, daily rollups, baselines, import jobs, raw payloads, insurance prices |
+
+Shared reference tables (`regions`, `types`, `solar_systems`, `eve_names`,
+`sde_types`, plus a small `kv` table) are replicated in every domain database
+and kept in sync on write. Services access other domains through their own
+database handles rather than cross-database SQL joins, so SQLite readers/writers
+are isolated per domain and a long market snapshot query/write does not block
+combat imports or contract scans. Cross-domain transactions are not needed:
+each domain writes its own tables.
+
+- **SQLite:** when the three secondary DSNs are empty, they are derived as
+  sibling files by inserting `-contracts`, `-industry` and `-combat` before the
+  extension (also handles `file:` URIs and query strings; `:memory:` stays
+  in-memory). The four files are created and migrated automatically on first
+  start. **Back up and restore all four files** (plus any `-wal`/`-shm`
+  sidecars) as a consistent set. Docker users must mount the directory containing
+  all four SQLite files, not just one file, and Compose's `eden-data` volume
+  holds the whole directory.
+- **PostgreSQL:** `postgres`/`postgresql`/`pgx` requires four separate
+  databases with all four DSNs set explicitly (`EDEN_DB_DSN`,
+  `EDEN_CONTRACTS_DSN`, `EDEN_INDUSTRY_DSN`, `EDEN_COMBAT_DSN`); startup
+  validation fails naming any missing variable. Back up each database (for
+  example `pg_dump` per database or a cluster dump covering all four).
+- **Migrating a monolithic SQLite database:** run the one-time split tool while
+  the app is stopped and after backing up the database and sidecars:
+  ```bash
+  cd backend
+  go run ./cmd/splitdb -source eden-index.db \
+    [-out-dir DIR] [-force] [-vacuum=true|false] [-verify-only]
+  ```
+  It leaves the market database at the source path, moves the
+  contracts/industry/combat tables to the sibling files, copies shared reference
+  tables into every domain file, verifies row counts, checkpoints the WAL and
+  vacuums the source. `-force` overwrites existing target files; only use it
+  when the source is still monolithic. `-verify-only` checks the split files
+  against an unmodified source without changing anything. Docker users must
+  mount the directory containing all four SQLite files, not just one file.
+- **Archive cache:** the `combat-archive` job caches downloaded raw archives and
+  hash indexes under `EDEN_ZKILL_ARCHIVE_DIR` (default OS temp dir, subfolder
+  `eden-zkill-archives`). Files are kept for retries and are not automatically
+  pruned; a busy day's raw archive can be hundreds of MB, so monitor the
+  directory's disk usage and prune old `raw-YYYYMMDD.json` / `index-YYYYMMDD.json`
+  files manually when they are no longer needed.
 
 ### Health and monitoring
 
@@ -73,6 +127,7 @@ retried on the next start).
 | `sde` | 168h | `EDEN_NO_SDE=1` | Downloads/parses the SDE JSONL archive into the recipe graph. |
 | `industry` | 24h | — | Refreshes ESI system cost indices, then computes rankings for The Forge with `npc-max` and `engineering-t2`. |
 | `combat` | 1h | `EDEN_NO_COMBAT=1` or `EDEN_COMBAT_INTERVAL=0` | Refreshes ESI insurance prices when stale, processes queued battle import jobs (bounded), rebuilds regional combat rollups and baselines, revalues a bounded number of recent battles (`EDEN_COMBAT_REFRESH_DAYS`/`EDEN_COMBAT_REFRESH_LIMIT`), and prunes expired raw combat payloads and finished import jobs older than 7 days. On-demand imports still work when the scheduled job is disabled, using `apiServer.combatProcess`. |
+| `combat-archive` | 1h | `EDEN_NO_COMBAT_ARCHIVE=1`, `EDEN_NO_ZKILL=1`, `EDEN_NO_COMBAT=1` or `EDEN_COMBAT_ARCHIVE_INTERVAL=0` | Imports each completed UTC day from zKillboard's R2Z2 daily full killmail archive via the automatic battle builder; bounded catch-up (`EDEN_ZKILL_ARCHIVE_START`, `EDEN_ZKILL_ARCHIVE_MAX_DAYS`), retries honoring `Retry-After`, cached raw/index downloads under `EDEN_ZKILL_ARCHIVE_DIR` (default OS temp dir; keep disk usage in mind), 512 MiB download cap (`EDEN_ZKILL_ARCHIVE_MAX_BYTES`). Fast-path: once yesterday's day marker is recorded, hourly runs return without any network request. `go run ./cmd -run combat-archive` runs it once. |
 
 `mer` and `sde` are optional importers; if disabled, existing stored data is
 still served. `contracts`, `history`, `sweep`, `prediction` and `crossmarket`
@@ -83,45 +138,55 @@ books/history, and imports SDE/MER as their jobs run. Because `sde` and
 `industry` both start after static data on a brand-new database, rankings can
 run before the SDE import finishes; if Industry opportunities are empty after
 first start, rerun `industry` (Admin or `-run industry`) once `sde` reports
-success.
+success. `combat-archive` starts from yesterday UTC on its first run; set
+`EDEN_ZKILL_ARCHIVE_START=YYYYMMDD` to backfill older days in bounded batches.
 
 ## Backup and restore
 
 ### SQLite (default)
 
-SQLite runs in WAL mode. The live database is the main `.db` file **plus** any
-`-wal` and `-shm` sidecars; copying only the `.db` while WAL has unwritten
-pages loses recent data.
+SQLite runs in WAL mode. Each live database is the main `.db` file **plus** any
+`-wal` and `-shm` sidecars; copying only the `.db` while WAL has unwritten pages
+loses recent data. With the four-database layout there are four database files —
+`eden-index.db` (market) plus `eden-index-contracts.db`,
+`eden-index-industry.db` and `eden-index-combat.db` — each with its own sidecars.
+Back up and restore all four as a set.
 
 **Preferred backup (app stopped):**
 
 1. Stop the server gracefully (Ctrl+C or `docker compose stop app`) so it
-   closes the database. If the process was killed, do not delete the WAL file.
-2. With the app stopped, open the database once with SQLite tooling if
+   closes all four databases. If the process was killed, do not delete WAL
+   files.
+2. With the app stopped, open each database once with SQLite tooling if
    available and checkpoint:
    ```sql
    PRAGMA wal_checkpoint(TRUNCATE);
    PRAGMA integrity_check;
    ```
-3. Copy the `.db` file (and any remaining `-wal`/`-shm` sidecars together) to
-   a backup location, with restrictive permissions.
-4. Verify the backup by opening it read-only and running
-   `PRAGMA integrity_check;` (expect `ok`) before relying on it.
+3. Copy all four `.db` files (and any remaining `-wal`/`-shm` sidecars together)
+   to a backup location, with restrictive permissions.
+4. Verify the backups by opening each read-only and running
+   `PRAGMA integrity_check;` (expect `ok`) before relying on them.
 
 **Online backup (app running):** use SQLite's backup API/CLI if installed on
-the host, for example `sqlite3 /path/to/eden-index.db ".backup '/backups/eden-$(date +%F).db'"`.
-Do not copy a live `.db` file on its own. For Docker named volume `eden-data`,
-stop the app and copy the whole volume content (including sidecars) with a
-helper container, or run `sqlite3` against the volume path from the host.
+the host, for example
+`sqlite3 /path/to/eden-index.db ".backup '/backups/eden-$(date +%F).db'"`
+(repeat for the `-contracts`, `-industry` and `-combat` files; for a
+cross-domain consistent snapshot, stop the writer or accept per-file snapshot
+timing). Do not copy a live `.db` file on its own. For Docker named volume
+`eden-data`, stop the app and copy the whole volume content (including all four
+files and sidecars) with a helper container, or run `sqlite3` against the
+volume paths from the host.
 
 **Restore:**
 
 1. Stop the app.
-2. Move the current database and any `-wal`/`-shm` files aside (do not mix
-   sidecars from different database versions; a stale `-wal` next to a restored
-   main file can corrupt or replay the wrong data).
-3. Copy the verified backup into place as `EDEN_DB_DSN` (for Compose,
-   `/data/eden-index.db`).
+2. Move the current four databases and any `-wal`/`-shm` files aside (do not
+   mix sidecars from different database versions; a stale `-wal` next to a
+   restored main file can corrupt or replay the wrong data).
+3. Copy the verified backups into place matching `EDEN_DB_DSN`,
+   `EDEN_CONTRACTS_DSN`, `EDEN_INDUSTRY_DSN` and `EDEN_COMBAT_DSN` (for Compose,
+   the four files in `/data/`).
 4. Start the app, check `GET /healthz` returns 200, then check
    `GET /api/v1/status` for fresh job runs and expected row counts.
 
@@ -130,16 +195,19 @@ or confirming a complete backup; WAL contains committed transactions.
 
 ### PostgreSQL (`--profile postgres`)
 
-Set `EDEN_DB_DRIVER=postgres` and `EDEN_DB_DSN` in `.env`, then start with
-`docker compose --profile postgres up -d --build`. The app waits for the `db`
-healthcheck before starting.
+Set `EDEN_DB_DRIVER=postgres` and all four DSNs in `.env` (`EDEN_DB_DSN`,
+`EDEN_CONTRACTS_DSN`, `EDEN_INDUSTRY_DSN`, `EDEN_COMBAT_DSN`; separate
+databases), then start with `docker compose --profile postgres up -d --build`.
+The app waits for the `db` healthcheck before starting.
 
 ```bash
-# logical backup while running
-docker compose --profile postgres exec -T db \
-  pg_dump -U eden -d eden -Fc > eden-$(date +%F).dump
+# logical backups while running (repeat for the contracts, industry and combat databases)
+for db in eden eden_contracts eden_industry eden_combat; do
+  docker compose --profile postgres exec -T db \
+    pg_dump -U eden -d "$db" -Fc > "$db-$(date +%F).dump"
+done
 
-# restore into a clean/dedicated database (stop app writers first)
+# restore into clean/dedicated databases (stop app writers first)
 docker compose --profile postgres exec -T db \
   pg_restore -U eden -d eden --clean --if-exists --no-owner < eden-YYYY-MM-DD.dump
 ```
@@ -153,7 +221,8 @@ operator data such as alerts/settings; no visitor accounts are stored).
 ### SQLite maintenance
 
 Run these during a quiet window or after stopping the app (VACUUM rewrites the
-whole database and needs free disk roughly equal to its size):
+whole database and needs free disk roughly equal to its size). Apply them to
+each of the four database files:
 
 ```sql
 PRAGMA wal_checkpoint(TRUNCATE);  -- fold WAL back into the main file
@@ -181,6 +250,14 @@ long-running reader/writer or an interrupted process. For PostgreSQL, schedule
   and finished combat import jobs older than 7 days are pruned by the `combat`
   job. Monitor database growth and prune/archive according to your own
   retention policy; take a backup before manual deletes.
+- **zKillboard archive cache:** raw daily archives and compact hash indexes are
+  cached under `EDEN_ZKILL_ARCHIVE_DIR` (default OS temp dir,
+  `eden-zkill-archives`) so failed days can be retried without re-downloading.
+  They are kept without automatic pruning and can grow by hundreds of MB per
+  day; monitor disk usage and delete old `raw-YYYYMMDD.json` /
+  `index-YYYYMMDD.json` files manually once the day is recorded as complete.
+  The download cap (`EDEN_ZKILL_ARCHIVE_MAX_BYTES`, default 512 MiB) bounds a
+  single archive, not total cache size.
 - **Local folders:** MER extracted reports and ZIPs are ignored by git;
   `node_modules`, `frontend/dist`, `data/`, local DBs, logs and old binaries are
   ignored too. See the hygiene checklist below.
@@ -202,12 +279,14 @@ tracked by git:
 
 Recommended safe cleanup (inspect first; verify before deleting):
 
-1. **Keep one active database.** Decide which DB is live (usually
-   `backend/eden-index.db` when running from `backend/`). Back it up with the
-   procedure above; verify `PRAGMA integrity_check`. Only then move the stale
-   `data/eden-index.db` and old logs to an archive or remove them. Do not
-   delete `-wal`/`-shm` without stopping the writer and checkpointing or
-   confirming the backup contains the committed WAL data.
+1. **Keep one active database set.** Decide which four files are live (usually
+   `backend/eden-index*.db` when running from `backend/`). Back them up with
+   the procedure above; verify `PRAGMA integrity_check` on each. Only then move
+   stale single-file or older DBs and old logs to an archive or remove them. Do
+   not delete `-wal`/`-shm` without stopping the writer and checkpointing or
+   confirming the backup contains the committed WAL data. If you still have a
+   monolithic `eden-index.db`, back it up first and migrate it once with
+   `go run ./cmd/splitdb -source eden-index.db` (see [Database files](#database-files)).
 2. **Dedupe MER archives.** The importer reads extracted folders
    (`YYYYMM/` or `EVEOnline_MER_YYYYMM/`), not `.zip` files in `EDEN_MER_DIR`.
    Confirm every month you need exists as an extracted folder and is loaded
@@ -219,23 +298,28 @@ Recommended safe cleanup (inspect first; verify before deleting):
 4. **Reclaim SDE/cache/temp files** if you set `EDEN_SDE_CACHE` inside the
    workspace; default cache lives in the OS temp directory
    (`eden-index-sde-latest.jsonl.zip`). The SDE archive is large and
-   re-downloadable; keep one cache copy if downloads are expensive.
+   re-downloadable; keep one cache copy if downloads are expensive. The
+   zKillboard archive cache (`EDEN_ZKILL_ARCHIVE_DIR`, default
+   `eden-zkill-archives` in the OS temp directory) also holds raw daily
+   archives and hash indexes that can be pruned manually once their days are
+   complete.
 5. **Do not commit any of these artifacts.** `.gitignore` covers databases,
    WAL/SHM, logs, `.env*`, `dist`, `node_modules`, MER data, executables and
    SDE cache ZIPs.
 
 ## Upgrades, rollback and release checks
 
-1. Back up the database and test restore periodically (at least once per
-   release train).
+1. Back up all four databases (and SQLite sidecars) and test restore
+   periodically (at least once per release train).
 2. Rebuild images with `docker compose build --pull` to pick up base-image
    security fixes.
-3. On startup, idempotent schema migrations add new tables/columns. After a
-   planned upgrade check `/healthz`, `/api/v1/status`, job runs and the
-   Industry/SDE/contract/economics/combat pages. Combat imports are user-triggered;
-the first battle appears after an import is queued and its job reaches
-`completed`. Batches of killmail fetches are bounded by `EDEN_COMBAT_IMPORT_LIMIT`
-and share the ESI/Zkillboard rate limits.
+3. On startup, idempotent schema migrations add new tables/columns on all four
+   domains. After a planned upgrade check `/healthz`, `/api/v1/status`, job runs
+   and the Industry/SDE/contract/economics/combat pages. Combat imports are
+   triggered by the daily `combat-archive` job (or queued manually via Battle
+   Import); the first battle appears after an archive day completes or an import
+   job reaches `completed`. Batches of killmail fetches are bounded by
+   `EDEN_COMBAT_IMPORT_LIMIT` and share the ESI/Zkillboard rate limits.
 4. Rollback: stop the app, restore the pre-upgrade backup, and run the previous
    image/binary. Keep the old database until the new version has been verified.
 5. Before a release verify:

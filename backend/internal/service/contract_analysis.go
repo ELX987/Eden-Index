@@ -832,7 +832,7 @@ func (a *Analysis) bpcValue(ctx context.Context, blueprintID, me, te, runs int) 
 		return nil
 	}
 	if a.cc.industry == nil {
-		a.cc.industry = NewIndustry(a.DB)
+		a.cc.industry = NewIndustryWithStores(a.stores)
 	}
 	ind := a.cc.industry
 	a.cc.bpcMu.Unlock()
@@ -919,10 +919,10 @@ func (a *Analysis) loadContractState(ctx context.Context) (*contractState, error
 	now := time.Now()
 	st := &contractState{at: now}
 	var err error
-	if st.contracts, err = a.DB.ActiveContracts(ctx); err != nil {
+	if st.contracts, err = a.contracts.ActiveContracts(ctx); err != nil {
 		return nil, err
 	}
-	if st.items, err = a.DB.ActiveContractItems(ctx); err != nil {
+	if st.items, err = a.contracts.ActiveContractItems(ctx); err != nil {
 		return nil, err
 	}
 	typeSet := map[int]bool{}
@@ -1089,7 +1089,7 @@ func (a *Analysis) RevalueContracts(ctx context.Context) (int, error) {
 	for _, v := range st.values {
 		vals = append(vals, v)
 	}
-	return len(vals), a.DB.SaveContractValues(ctx, vals)
+	return len(vals), a.contracts.SaveContractValues(ctx, vals)
 }
 
 // ContractTypesByValue lists item types on active contracts, most ISK first.
@@ -1312,11 +1312,11 @@ type LiquidationPoint struct {
 
 // ContractDetail values one contract (active or not) with the latest prices.
 func (a *Analysis) ContractDetail(ctx context.Context, id int64, p ContractParams) (*ContractDetail, error) {
-	c, err := a.DB.GetContract(ctx, id)
+	c, err := a.contracts.GetContract(ctx, id)
 	if err != nil || c == nil {
 		return nil, err
 	}
-	items, err := a.DB.ContractItems(ctx, id)
+	items, err := a.contracts.ContractItems(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1616,7 +1616,7 @@ func (a *Analysis) ContractOverview(ctx context.Context, p ContractParams, regio
 	}
 	now := time.Now()
 	out := &ContractOverview{Params: p, ComputedAt: st.at.UTC().Format(time.RFC3339)}
-	out.LastScan, _ = a.DB.LastContractScan(ctx)
+	out.LastScan, _ = a.contracts.LastContractScan(ctx)
 	stats, _ := st.regionStats(p, now)
 	out.Totals = *stats[0]
 	if regionID > 0 {
@@ -1755,7 +1755,7 @@ func (a *Analysis) RecordContractIndex(ctx context.Context) error {
 			MedianTTL: s.MedianTTL, Contracts: s.Active, Indexed: s.Indexed, ValueSell: s.ValueSell, Profitable: s.Profitable,
 			ProfitTotal: s.ProfitTotal})
 	}
-	return a.DB.UpsertContractIndexDays(ctx, rows)
+	return a.contracts.UpsertContractIndexDays(ctx, rows)
 }
 
 // IndexSeries is the daily contract index of one region.
@@ -1767,7 +1767,7 @@ type IndexSeries struct {
 
 // ContractIndexHistory returns the recorded daily indexes since `days` ago.
 func (a *Analysis) ContractIndexHistory(ctx context.Context, days int) ([]IndexSeries, error) {
-	rows, err := a.DB.ContractIndexSeries(ctx, time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02"))
+	rows, err := a.contracts.ContractIndexSeries(ctx, time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02"))
 	if err != nil {
 		return nil, err
 	}
@@ -1943,7 +1943,7 @@ func (a *Analysis) ContractItems(ctx context.Context, regionID, groupID int, q s
 			x.min, x.best = unit, c.ContractID
 		}
 	}
-	sales, err := a.DB.ContractSales(ctx, time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339), regionID)
+	sales, err := a.contracts.ContractSales(ctx, time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339), regionID)
 	if err != nil {
 		return nil, err
 	}

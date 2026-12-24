@@ -147,13 +147,40 @@ func (s *Server) resources(ctx context.Context) map[string]any {
 	s.cacheMu.Lock()
 	out["cache_entries"] = len(s.cache)
 	s.cacheMu.Unlock()
-	if size, err := s.db.SizeBytes(ctx, s.cfg.DBDSN); err == nil {
+	stores := s.storeSet()
+	if size, err := stores.SizeBytes(ctx, s.storeDSNs()); err == nil {
 		out["db_bytes"] = size
 	}
+	out["db_domains"] = len(stores.All())
 	if st, err := os.Stat(os.TempDir()); err == nil && st.IsDir() {
 		out["temp_dir"] = os.TempDir()
 	}
 	return out
+}
+
+// storeDSNs builds the per-domain DSNs for size reporting. Missing auxiliary
+// DSNs fall back to the market DSN so single-database tests work.
+func (s *Server) storeDSNs() service.StoreDSNs {
+	var d service.StoreDSNs
+	if s.cfg != nil {
+		d = service.StoreDSNs{
+			Market:    s.cfg.DBDSN,
+			Contracts: s.cfg.ContractsDSN,
+			Industry:  s.cfg.IndustryDSN,
+			Combat:    s.cfg.CombatDSN,
+		}
+	}
+	base := d.Market
+	if strings.TrimSpace(d.Contracts) == "" {
+		d.Contracts = base
+	}
+	if strings.TrimSpace(d.Industry) == "" {
+		d.Industry = base
+	}
+	if strings.TrimSpace(d.Combat) == "" {
+		d.Combat = base
+	}
+	return d
 }
 
 // adminLogs returns the most recent server log lines (?limit=, ?q= filter).

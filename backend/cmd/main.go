@@ -23,7 +23,7 @@ import (
 
 func main() {
 	printSchema := flag.String("print-schema", "", "print the SQL schema for a dialect (sqlite|postgres) and exit")
-	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill|sde|industry|combat) and exit")
+	runOnce := flag.String("run", "", "run a single ingestion job (static|snapshots|history|prices|rollup|contracts|sweep|mer|crossmarket|prediction|vulnerability|zkill|sde|industry|combat|combat-archive) and exit")
 	flag.Parse()
 
 	if *printSchema != "" {
@@ -39,21 +39,30 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("configuration: %v", err)
 	}
-	db, err := service.NewDatabase(cfg.DBDriver, cfg.DBDSN)
+	stores, err := service.OpenStores(cfg.DBDriver, service.StoreDSNs{
+		Market:    cfg.DBDSN,
+		Contracts: cfg.ContractsDSN,
+		Industry:  cfg.IndustryDSN,
+		Combat:    cfg.CombatDSN,
+	})
 	if err != nil {
 		log.Fatalf("database: %v", err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := stores.Close(); err != nil {
+			log.Printf("database close: %v", err)
+		}
+	}()
 	log.Printf("database ready (%s)", cfg.DBDriver)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	esi := ingestion.NewESIClient(cfg.ESIBaseURL, cfg.UserAgent, cfg.ESIRate, cfg.ESIConcurrency)
-	ing := ingestion.NewIngestor(esi, db)
+	ing := ingestion.NewIngestorWithStores(esi, stores)
 	var mer *ingestion.MERImporter
 	if !cfg.DisableMER {
-		mer = ingestion.NewMERImporter(db, cfg.MERDir, cfg.MERBaseURL, cfg.UserAgent, cfg.MERBackfill)
+		mer = ingestion.NewMERImporter(stores.Market, cfg.MERDir, cfg.MERBaseURL, cfg.UserAgent, cfg.MERBackfill)
 	}
 	var zkill *ingestion.ZkillClient
 	if !cfg.DisableZkill {
@@ -65,12 +74,21 @@ func main() {
 		if cfg.SDEDir != "" {
 			source = cfg.SDEDir
 		}
-		sde = ingestion.NewSDEImporter(db, source, cfg.SDECache, cfg.UserAgent)
+		sde = ingestion.NewSDEImporter(stores.Industry, source, cfg.SDECache, cfg.UserAgent)
 	}
-	combatImp := ingestion.NewCombatImporter(db, esi, zkill, ingestion.CombatOptions{
+	combatImp := ingestion.NewCombatImporterWithStores(stores, esi, zkill, ingestion.CombatOptions{
 		MaxKillmails: cfg.CombatImportLimit,
 		RefreshDays:  cfg.CombatRefreshDays,
 		RefreshLimit: cfg.CombatRefreshLimit,
+	})
+	combatSvc := combatImp.Combat
+	archiveImp := ingestion.NewZkillArchiveImporter(stores.Combat, combatSvc, esi, ingestion.ZkillArchiveOptions{
+		BaseURL:         cfg.ZkillArchiveBaseURL,
+		Dir:             cfg.ZkillArchiveDir,
+		StartDay:        cfg.ZkillArchiveStartDay,
+		MaxDaysPerRun:   cfg.ZkillArchiveMaxDays,
+		MaxArchiveBytes: cfg.ZkillArchiveMaxBytes,
+		UserAgent:       cfg.UserAgent,
 	})
 	opts := ingestion.Options{
 		StaticInterval:   cfg.StaticInterval,
@@ -86,17 +104,21 @@ func main() {
 			RouteBudget: 300,
 			AlertProfit: cfg.ContractAlertProfit,
 		},
-		HistorySweep:   cfg.HistorySweep,
-		MER:            mer,
-		Zkill:          zkill,
-		ZkillLimit:     cfg.ZkillLimit,
-		SDE:            sde,
-		CombatInterval: cfg.CombatInterval,
+		HistorySweep:          cfg.HistorySweep,
+		MER:                   mer,
+		Zkill:                 zkill,
+		ZkillLimit:            cfg.ZkillLimit,
+		SDE:                   sde,
+		CombatInterval:        cfg.CombatInterval,
+		CombatArchiveInterval: cfg.CombatArchiveInterval,
 	}
 	if !cfg.DisableCombat {
 		opts.Combat = combatImp
 	}
-	worker := ingestion.NewWorker(ing, db, opts)
+	if !cfg.DisableCombat && !cfg.DisableZkill && !cfg.DisableCombatArchive && cfg.CombatArchiveInterval > 0 {
+		opts.CombatArchive = archiveImp
+	}
+	worker := ingestion.NewWorkerWithStores(ing, stores, opts)
 
 	if *runOnce != "" {
 		if err := worker.RunOnce(ctx, *runOnce); err != nil {
@@ -120,7 +142,7 @@ func main() {
 		log.Printf("ingestion disabled (EDEN_NO_INGEST); serving API only")
 	}
 
-	apiServer := api.NewServer(cfg, db, service.NewAnalysis(db), ing, w)
+	apiServer := api.NewServerWithStores(cfg, stores, ing, w)
 	apiServer.Logs = logs
 	apiServer.SetCombatProcess(func(ctx context.Context, jobID string) {
 		if err := combatImp.ProcessJob(ctx, jobID); err != nil {

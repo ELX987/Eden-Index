@@ -46,7 +46,7 @@ func (i *Ingestor) RunIndustryIndices(ctx context.Context, rep JobReporter) erro
 			})
 		}
 	}
-	if err := i.DB.ReplaceIndustrySystemIndex(ctx, entries); err != nil {
+	if err := i.industryDB().ReplaceIndustrySystemIndex(ctx, entries); err != nil {
 		return err
 	}
 	rep.AddItems(len(entries))
@@ -63,7 +63,7 @@ func (i *Ingestor) RunIndustryRankings(ctx context.Context, rep JobReporter, reg
 	if len(profiles) == 0 {
 		profiles = []string{"npc-max", "engineering-t2"}
 	}
-	ind := service.NewIndustry(i.DB)
+	ind := service.NewIndustryWithStores(i.storeSet())
 	for _, region := range regions {
 		for _, profile := range profiles {
 			n, err := ind.ComputeOpportunities(ctx, region, profile)

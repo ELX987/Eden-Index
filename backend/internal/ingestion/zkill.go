@@ -734,7 +734,7 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 	// Fold the fresh external activity into the stored vulnerability score in
 	// one batch pass, so the leaderboard matches what the detail page computes.
 	if len(updated) > 0 {
-		scores, err := service.NewAnalysis(w.DB).ComputeSystemVulnerabilities(ctx, updated)
+		scores, err := service.NewAnalysisWithStores(w.storeSet()).ComputeSystemVulnerabilities(ctx, updated)
 		if err != nil {
 			rep.Error("zkill rescore", err)
 		} else {

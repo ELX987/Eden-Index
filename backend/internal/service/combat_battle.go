@@ -455,8 +455,20 @@ type groupImportResult struct {
 // ImportKillmails persists canonical killmails, groups them (or uses the
 // explicit single battle), dedupes/merges overlapping battles, values,
 // aggregates participants and computes impact. It is the entry point used by
-// both the manual processor and the ingestion worker.
+// both the manual processor and the ingestion worker, and refreshes regional
+// rollups after the import.
 func (c *Combat) ImportKillmails(ctx context.Context, req ImportRequest) (ImportResult, error) {
+	return c.importKillmails(ctx, req, true)
+}
+
+// ImportKillmailsNoRollup behaves like ImportKillmails but skips the automatic
+// full regional rollup at the end. Bulk archive ingestion calls this per system
+// and runs RunBaselineRefresh/RunRollup once at the end of the archive day.
+func (c *Combat) ImportKillmailsNoRollup(ctx context.Context, req ImportRequest) (ImportResult, error) {
+	return c.importKillmails(ctx, req, false)
+}
+
+func (c *Combat) importKillmails(ctx context.Context, req ImportRequest, rollup bool) (ImportResult, error) {
 	res := ImportResult{
 		Battles:    []BattleSummary{},
 		BattleIDs:  []int{},
@@ -596,7 +608,9 @@ func (c *Combat) ImportKillmails(ctx context.Context, req ImportRequest) (Import
 		res.Battles = append(res.Battles, sum)
 	}
 	res.Warnings = dedupeStrings(res.Warnings)
-	_, _ = c.RunRollup(ctx) // best-effort refresh of regional rollups
+	if rollup {
+		_, _ = c.RunRollup(ctx) // best-effort refresh of regional rollups
+	}
 	return res, nil
 }
 
@@ -799,7 +813,7 @@ func (c *Combat) importGroup(ctx context.Context, grp BattleGroup, kms []*prepar
 	for id := range regionSet {
 		regions = append(regions, id)
 	}
-	pb, err := loadPriceBook(ctx, qr, ic.meta, typeIDs, regions, minDay, maxDay)
+	pb, err := loadPriceBook(ctx, c.Market, qr, ic.meta, typeIDs, regions, minDay, maxDay)
 	if err != nil {
 		return out, err
 	}
@@ -1007,7 +1021,7 @@ func (c *Combat) importGroup(ctx context.Context, grp BattleGroup, kms []*prepar
 		Confidence:           valuation.Confidence,
 		IsSkirmish:           isSkirmish,
 	}
-	if _, err := computeBattleImpactQR(ctx, qr, agg, &valuation); err != nil {
+	if _, err := computeBattleImpactQR(ctx, c.Market, qr, agg, &valuation); err != nil {
 		return out, err
 	}
 	if err := tx.Commit(); err != nil {

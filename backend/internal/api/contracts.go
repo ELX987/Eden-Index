@@ -56,7 +56,7 @@ func (s *Server) contractConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	last, err := s.db.LastContractScan(r.Context())
+	last, err := s.storeSet().Contracts.LastContractScan(r.Context())
 	if err != nil {
 		serverErr(w, err)
 		return

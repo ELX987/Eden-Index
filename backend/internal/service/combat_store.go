@@ -25,6 +25,7 @@ import (
 // ingestion worker and the manual import job loop are sequential).
 type Combat struct {
 	DB                 *Database
+	Market             *Database
 	MaxKillmailsPerJob int
 	MinKills           int
 	MinDestroyedISK    float64
@@ -34,8 +35,17 @@ type Combat struct {
 
 // NewCombat creates the combat service over db with documented defaults.
 func NewCombat(db *Database) *Combat {
+	return NewCombatWithStores(SingleStore(db))
+}
+
+// NewCombatWithStores creates the combat service over the split stores.
+func NewCombatWithStores(s *Stores) *Combat {
+	if s == nil {
+		s = &Stores{}
+	}
 	return &Combat{
-		DB:                 db,
+		DB:                 s.Combat,
+		Market:             s.Market,
 		MaxKillmailsPerJob: combatMaxKillmailsJob,
 		MinKills:           combatMinKills,
 		MinDestroyedISK:    combatMinDestroyedISK,

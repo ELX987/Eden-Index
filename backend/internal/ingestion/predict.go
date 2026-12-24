@@ -26,7 +26,7 @@ type predictionCandidate struct {
 // stored trade history and persists the results. It reads only the database
 // and never calls ESI.
 func (w *Worker) runPredictionJob(ctx context.Context, rep JobReporter) error {
-	an := service.NewAnalysis(w.DB)
+	an := service.NewAnalysisWithStores(w.storeSet())
 	regions, err := w.DB.ListRegions(ctx)
 	if err != nil {
 		return fmt.Errorf("list regions: %w", err)

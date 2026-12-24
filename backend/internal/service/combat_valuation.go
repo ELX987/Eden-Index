@@ -105,7 +105,7 @@ func parseMonthUTC(month string) (time.Time, bool) {
 
 // loadPriceBook batches all price and insurance lookups for a battle/group so
 // valuation never issues per-item queries.
-func loadPriceBook(ctx context.Context, qr queryRunner, meta map[int]combatTypeMeta, typeIDs []int, regionIDs []int, minDay, maxDay time.Time) (*priceBook, error) {
+func loadPriceBook(ctx context.Context, marketQR, combatQR queryRunner, meta map[int]combatTypeMeta, typeIDs []int, regionIDs []int, minDay, maxDay time.Time) (*priceBook, error) {
 	pb := &priceBook{
 		meta:      meta,
 		daily:     map[int]map[int][]dailyPriceRow{},
@@ -160,7 +160,7 @@ func loadPriceBook(ctx context.Context, qr queryRunner, meta map[int]combatTypeM
 			args = append(args, id)
 		}
 		args = append(args, fromDay, toDay)
-		rows, err := qr.query(ctx, `SELECT region_id, type_id, day, sell_p5, sell_min FROM market_snapshots
+		rows, err := marketQR.query(ctx, `SELECT region_id, type_id, day, sell_p5, sell_min FROM market_snapshots
 			WHERE region_id IN (`+placeholders(len(regions))+`) AND type_id IN (`+placeholders(len(chunk))+`)
 			AND day>=? AND day<=? ORDER BY day`, args...)
 		if err != nil {
@@ -202,7 +202,7 @@ func loadPriceBook(ctx context.Context, qr queryRunner, meta map[int]combatTypeM
 			argsM = append(argsM, id)
 		}
 		argsM = append(argsM, minMonth, maxMonth)
-		rows, err = qr.query(ctx, `SELECT region_id, type_id, month, sell_p5 FROM snapshot_monthly
+		rows, err = marketQR.query(ctx, `SELECT region_id, type_id, month, sell_p5 FROM snapshot_monthly
 			WHERE region_id IN (`+placeholders(len(regions))+`) AND type_id IN (`+placeholders(len(chunk))+`)
 			AND month>=? AND month<=? ORDER BY month`, argsM...)
 		if err != nil {
@@ -239,7 +239,7 @@ func loadPriceBook(ctx context.Context, qr queryRunner, meta map[int]combatTypeM
 		for i, id := range chunk {
 			argsI[i] = id
 		}
-		rows, err = qr.query(ctx, `SELECT type_id, LOWER(level), payout FROM insurance_prices
+		rows, err = combatQR.query(ctx, `SELECT type_id, LOWER(level), payout FROM insurance_prices
 			WHERE type_id IN (`+placeholders(len(chunk))+`)`, argsI...)
 		if err != nil {
 			return nil, err
@@ -875,7 +875,7 @@ func (c *Combat) RevalueBattle(ctx context.Context, battleID int) (*BattleDetail
 	if err != nil {
 		return nil, err
 	}
-	pb, err := loadPriceBook(ctx, c.DB, meta, typeIDs, regions, minDay, maxDay)
+	pb, err := loadPriceBook(ctx, c.Market, c.DB, meta, typeIDs, regions, minDay, maxDay)
 	if err != nil {
 		return nil, err
 	}
@@ -936,7 +936,7 @@ func (c *Combat) RevalueBattle(ctx context.Context, battleID int) (*BattleDetail
 		KillmailCount:        kmCount,
 		Confidence:           valuation.Confidence,
 	}
-	if _, err := computeBattleImpactQR(ctx, qr, agg, &valuation); err != nil {
+	if _, err := computeBattleImpactQR(ctx, c.Market, qr, agg, &valuation); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -73,14 +73,14 @@ func statsFromSamples(regionID, windowDays int, samples []float64, sourceMix str
 // destroyed ISK values inside the window. MER keys are "HH:00 | System | Region
 // | Band"; keys without a region field fall back to mapping the system name
 // through solar_systems.
-func computeBaselineSamplesQR(ctx context.Context, qr queryRunner, regionID, windowDays int, now time.Time) ([]float64, string, error) {
+func computeBaselineSamplesQR(ctx context.Context, marketQR, combatQR queryRunner, regionID, windowDays int, now time.Time) ([]float64, string, error) {
 	cutoffDay := now.UTC().AddDate(0, 0, -windowDays).Format("2006-01-02")
-	regionByName, err := regionIDByName(ctx, qr)
+	regionByName, err := regionIDByName(ctx, combatQR)
 	if err != nil {
 		return nil, "", err
 	}
 	var systemToRegion map[string]int
-	rows, err := qr.query(ctx, `SELECT day, k, metric, value FROM mer_series
+	rows, err := marketQR.query(ctx, `SELECT day, k, metric, value FROM mer_series
 		WHERE dataset='battles' AND day>=? AND metric IN ('isk_destroyed','isk_lost') ORDER BY day, k`, cutoffDay)
 	if err != nil {
 		return nil, "", err
@@ -149,7 +149,7 @@ func computeBaselineSamplesQR(ctx context.Context, qr queryRunner, regionID, win
 		} else if len(fields) >= 2 && fields[1] != "" {
 			if systemToRegion == nil {
 				systemToRegion = map[string]int{}
-				srows, err := qr.query(ctx, `SELECT name, region_id FROM solar_systems`)
+				srows, err := combatQR.query(ctx, `SELECT name, region_id FROM solar_systems`)
 				if err != nil {
 					return nil, "", err
 				}
@@ -178,7 +178,7 @@ func computeBaselineSamplesQR(ctx context.Context, qr queryRunner, regionID, win
 		}
 	}
 	cutoffStamp := cutoffDay + "T00:00:00Z"
-	irows, err := qr.query(ctx, `SELECT region_id, destroyed_isk FROM battles WHERE started_at >= ? AND destroyed_isk > 0`, cutoffStamp)
+	irows, err := combatQR.query(ctx, `SELECT region_id, destroyed_isk FROM battles WHERE started_at >= ? AND destroyed_isk > 0`, cutoffStamp)
 	if err != nil {
 		return nil, "", err
 	}
@@ -265,12 +265,12 @@ func rarityFromBaseline(destroyed float64, b *baselineStats) float64 {
 	return 1
 }
 
-func latestRegionFigureQR(ctx context.Context, qr queryRunner, regionName, metric string) (float64, error) {
+func latestRegionFigureQR(ctx context.Context, marketQR queryRunner, regionName, metric string) (float64, error) {
 	if strings.TrimSpace(regionName) == "" {
 		return 0, nil
 	}
 	var value float64
-	err := qr.queryRow(ctx, `SELECT value FROM mer_series WHERE dataset='region_figures' AND k=? AND metric=?
+	err := marketQR.queryRow(ctx, `SELECT value FROM mer_series WHERE dataset='region_figures' AND k=? AND metric=?
 		ORDER BY day DESC LIMIT 1`, regionName, metric).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
@@ -302,10 +302,10 @@ func (c *Combat) ComputeBattleImpact(ctx context.Context, battle *BattleAggregat
 	if battle == nil {
 		return BattleImpact{}, fmt.Errorf("%w: battle aggregate is required", ErrInvalidInput)
 	}
-	return computeBattleImpactQR(ctx, c.DB, battle, valuation)
+	return computeBattleImpactQR(ctx, c.Market, c.DB, battle, valuation)
 }
 
-func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAggregate, valuation *BattleValuation) (BattleImpact, error) {
+func computeBattleImpactQR(ctx context.Context, marketQR, combatQR queryRunner, battle *BattleAggregate, valuation *BattleValuation) (BattleImpact, error) {
 	now := time.Now().UTC()
 	stamp := now.Format(time.RFC3339)
 	out := BattleImpact{
@@ -341,13 +341,13 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 
 	// 2. Rarity: percentile of baseline values, with lazy regional/global
 	// fallback and neutral 0.5 when no baseline exists.
-	baseline, err := loadStoredBaseline(ctx, qr, battle.RegionID, 90)
+	baseline, err := loadStoredBaseline(ctx, combatQR, battle.RegionID, 90)
 	if err != nil {
 		return out, err
 	}
 	baselineScope := "region"
 	if baseline == nil || baseline.SampleN == 0 {
-		samples, mix, err := computeBaselineSamplesQR(ctx, qr, battle.RegionID, 90, now)
+		samples, mix, err := computeBaselineSamplesQR(ctx, marketQR, combatQR, battle.RegionID, 90, now)
 		if err != nil {
 			return out, err
 		}
@@ -358,13 +358,13 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 		}
 	}
 	if baseline == nil || baseline.SampleN == 0 {
-		baseline, err = loadStoredBaseline(ctx, qr, 0, 90)
+		baseline, err = loadStoredBaseline(ctx, combatQR, 0, 90)
 		if err != nil {
 			return out, err
 		}
 		baselineScope = "global"
 		if baseline == nil || baseline.SampleN == 0 {
-			samples, mix, err := computeBaselineSamplesQR(ctx, qr, 0, 90, now)
+			samples, mix, err := computeBaselineSamplesQR(ctx, marketQR, combatQR, 0, 90, now)
 			if err != nil {
 				return out, err
 			}
@@ -403,12 +403,12 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 	// market_history fallback for trade).
 	rName := battle.RegionName
 	if rName == "" {
-		rName, err = regionNameQR(ctx, qr, battle.RegionID)
+		rName, err = regionNameQR(ctx, combatQR, battle.RegionID)
 		if err != nil {
 			return out, err
 		}
 	}
-	tradeMonthly, err := latestRegionFigureQR(ctx, qr, rName, "trade_value")
+	tradeMonthly, err := latestRegionFigureQR(ctx, marketQR, rName, "trade_value")
 	if err != nil {
 		return out, err
 	}
@@ -422,7 +422,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 		var histTotal float64
 		fromDay := now.AddDate(0, 0, -30).Format("2006-01-02")
 		toDay := now.Format("2006-01-02")
-		err := qr.queryRow(ctx, `SELECT COALESCE(SUM(average*volume),0) FROM market_history
+		err := marketQR.queryRow(ctx, `SELECT COALESCE(SUM(average*volume),0) FROM market_history
 			WHERE region_id=? AND day>=? AND day<=? AND outlier=0`, battle.RegionID, fromDay, toDay).Scan(&histTotal)
 		if err != nil {
 			return out, err
@@ -444,7 +444,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 	out.AbsorptionScore = absorptionScore
 	out.TradeAbsorptionPct = absorptionRaw * 100
 
-	produced, err := latestRegionFigureQR(ctx, qr, rName, "produced_value")
+	produced, err := latestRegionFigureQR(ctx, marketQR, rName, "produced_value")
 	if err != nil {
 		return out, err
 	}
@@ -468,7 +468,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 	}
 	strategicISK := 0.0
 	strategicSplit := map[string]float64{}
-	srows, err := qr.query(ctx, `SELECT COALESCE(victim_ship_class,''), COALESCE(SUM(destroyed_isk),0)
+	srows, err := combatQR.query(ctx, `SELECT COALESCE(victim_ship_class,''), COALESCE(SUM(destroyed_isk),0)
 		FROM battle_killmails WHERE battle_id=? GROUP BY victim_ship_class`, battle.ID)
 	if err != nil {
 		return out, err
@@ -502,7 +502,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 		c7 := now.AddDate(0, 0, -7).Format(time.RFC3339)
 		c14 := now.AddDate(0, 0, -14).Format(time.RFC3339)
 		c30 := now.AddDate(0, 0, -30).Format(time.RFC3339)
-		err := qr.queryRow(ctx, `SELECT
+		err := combatQR.queryRow(ctx, `SELECT
 			COALESCE(SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN started_at >= ? AND started_at < ? THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END),0)
@@ -535,7 +535,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 	if battle.RegionID > 0 {
 		var activeOrders int
 		var spaceClass string
-		err := qr.queryRow(ctx, `SELECT active_orders, COALESCE(space_class,'') FROM regions WHERE region_id=?`, battle.RegionID).
+		err := combatQR.queryRow(ctx, `SELECT active_orders, COALESCE(space_class,'') FROM regions WHERE region_id=?`, battle.RegionID).
 			Scan(&activeOrders, &spaceClass)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return out, err
@@ -602,7 +602,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 	if err != nil {
 		return out, err
 	}
-	_, err = qr.exec(ctx, `INSERT INTO battle_impact (battle_id, region_id, impact_score, scale_score, rarity_pct,
+	_, err = combatQR.exec(ctx, `INSERT INTO battle_impact (battle_id, region_id, impact_score, scale_score, rarity_pct,
 		absorption_score, production_score, strategic_share, tempo_score, trade_absorption_pct, production_pct,
 		baseline_window, baseline_sample, baseline_source, confidence, computed_at, components_json)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -619,7 +619,7 @@ func computeBattleImpactQR(ctx context.Context, qr queryRunner, battle *BattleAg
 	if err != nil {
 		return out, err
 	}
-	if _, err := qr.exec(ctx, `UPDATE battles SET impact_score=? WHERE id=?`, out.ImpactScore, battle.ID); err != nil {
+	if _, err := combatQR.exec(ctx, `UPDATE battles SET impact_score=? WHERE id=?`, out.ImpactScore, battle.ID); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -651,7 +651,7 @@ func (c *Combat) RunBaselineRefresh(ctx context.Context) error {
 	var stats []baselineStats
 	for _, window := range []int{90, 180} {
 		for _, rid := range regionIDs {
-			samples, mix, err := computeBaselineSamplesQR(ctx, c.DB, rid, window, now)
+			samples, mix, err := computeBaselineSamplesQR(ctx, c.Market, c.DB, rid, window, now)
 			if err != nil {
 				return err
 			}
@@ -698,7 +698,7 @@ func (c *Combat) RunRollup(ctx context.Context) (RollupResult, error) {
 		return res, err
 	}
 	var minMER, maxMER string
-	if err := c.DB.queryRow(ctx, `SELECT COALESCE(MIN(day),''), COALESCE(MAX(day),'')
+	if err := c.Market.queryRow(ctx, `SELECT COALESCE(MIN(day),''), COALESCE(MAX(day),'')
 		FROM mer_series WHERE dataset='kills_region'`).Scan(&minMER, &maxMER); err != nil {
 		return res, err
 	}
@@ -783,7 +783,7 @@ func (c *Combat) RunRollup(ctx context.Context) (RollupResult, error) {
 	if err != nil {
 		return res, err
 	}
-	mrows, err := c.DB.query(ctx, `SELECT day, k, metric, value FROM mer_series
+	mrows, err := c.Market.query(ctx, `SELECT day, k, metric, value FROM mer_series
 		WHERE dataset='kills_region' AND day>=? AND metric IN ('kills','isk_destroyed','isk_lost') ORDER BY day, k`, startDay)
 	if err != nil {
 		return res, err

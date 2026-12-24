@@ -21,12 +21,25 @@ import (
 // Database wraps the SQL connection and hides dialect differences between
 // SQLite (default, zero-config) and PostgreSQL.
 type Database struct {
-	DB     *sql.DB
-	driver string
+	DB       *sql.DB
+	driver   string
+	domain   string
+	refPeers []*Database
 }
 
-// NewDatabase opens and migrates the database. driver is "sqlite" or "postgres".
+// NewDatabase opens and migrates the monolithic database. driver is "sqlite"
+// or "postgres".
 func NewDatabase(driver, dsn string) (*Database, error) {
+	return openDatabase(context.Background(), driver, dsn, DomainAll)
+}
+
+func openDatabase(ctx context.Context, driver, dsn, domain string) (*Database, error) {
+	if !validDomain(domain) {
+		return nil, fmt.Errorf("unsupported database domain %q", domain)
+	}
+	if domain == "" {
+		domain = DomainAll
+	}
 	var sqlDriver string
 	switch driver {
 	case "sqlite", "sqlite3":
@@ -49,13 +62,13 @@ func NewDatabase(driver, dsn string) (*Database, error) {
 	} else {
 		db.SetMaxOpenConns(16)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
+	if err := db.PingContext(pingCtx); err != nil {
 		db.Close()
 		return nil, err
 	}
-	d := &Database{DB: db, driver: driver}
+	d := &Database{DB: db, driver: driver, domain: domain}
 	// Migrations can rewrite large tables on upgrade, so they don't share the
 	// short connection-check timeout.
 	if err := d.migrate(context.Background()); err != nil {
@@ -63,6 +76,20 @@ func NewDatabase(driver, dsn string) (*Database, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return d, nil
+}
+
+// Domain returns the database domain ("all", "market", "contracts",
+// "industry" or "combat").
+func (d *Database) Domain() string {
+	if d.domain == "" {
+		return DomainAll
+	}
+	return d.domain
+}
+
+func (d *Database) isDomain(domain string) bool {
+	cur := d.Domain()
+	return cur == DomainAll || cur == domain
 }
 
 // Close gracefully closes the database connection pool.
@@ -108,11 +135,7 @@ func (d *Database) queryRow(ctx context.Context, q string, args ...any) *sql.Row
 // SchemaSQL renders the schema for the given dialect. database/schema.sql in
 // the repository is the PostgreSQL rendering of this.
 func SchemaSQL(driver string) string {
-	autoID := "INTEGER PRIMARY KEY AUTOINCREMENT"
-	if driver == "postgres" {
-		autoID = "BIGSERIAL PRIMARY KEY"
-	}
-	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL()+industrySchemaSQL+combatSchemaSQL, "{{AUTOID}}", autoID)
+	return strings.ReplaceAll(schemaTemplate+contractSchema+economicsSchema+featureSchemaSQL()+industrySchemaSQL+combatSchemaSQL, "{{AUTOID}}", schemaAutoID(driver))
 }
 
 // Dates are stored as ISO-8601 TEXT ('YYYY-MM-DD', timestamps in RFC3339) so
@@ -267,7 +290,7 @@ func (d *Database) ensureColumn(ctx context.Context, table, column, def string) 
 }
 
 func (d *Database) migrate(ctx context.Context) error {
-	for _, stmt := range strings.Split(SchemaSQL(d.driver), ";") {
+	for _, stmt := range strings.Split(SchemaSQLFor(d.Domain(), d.driver), ";") {
 		if s := strings.TrimSpace(stmt); s != "" {
 			if _, err := d.DB.ExecContext(ctx, s); err != nil {
 				return fmt.Errorf("%w\n%s", err, s)
@@ -275,9 +298,11 @@ func (d *Database) migrate(ctx context.Context) error {
 		}
 	}
 	// Columns added after the first release.
-	if _, err := d.DB.ExecContext(ctx, `SELECT outlier FROM market_history LIMIT 0`); err != nil {
-		if _, err := d.DB.ExecContext(ctx, `ALTER TABLE market_history ADD COLUMN outlier INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add outlier column: %w", err)
+	if d.isDomain(DomainMarket) {
+		if _, err := d.DB.ExecContext(ctx, `SELECT outlier FROM market_history LIMIT 0`); err != nil {
+			if _, err := d.DB.ExecContext(ctx, `ALTER TABLE market_history ADD COLUMN outlier INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return fmt.Errorf("add outlier column: %w", err)
+			}
 		}
 	}
 	for _, col := range []struct{ name, def string }{
@@ -292,34 +317,42 @@ func (d *Database) migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, col := range []struct{ name, def string }{
-		{"best_buy_region_id", "INTEGER NOT NULL DEFAULT 0"}, {"best_buy_region_name", "TEXT NOT NULL DEFAULT ''"},
-		{"best_buy_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
-		{"best_sell_region_id", "INTEGER NOT NULL DEFAULT 0"},
-		{"best_sell_region_name", "TEXT NOT NULL DEFAULT ''"},
-		{"best_sell_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
-		{"cross_region_gap_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
-		{"predicted_gap_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
-	} {
-		if err := d.ensureColumn(ctx, "type_predictions", col.name, col.def); err != nil {
+	if d.isDomain(DomainMarket) {
+		for _, col := range []struct{ name, def string }{
+			{"best_buy_region_id", "INTEGER NOT NULL DEFAULT 0"}, {"best_buy_region_name", "TEXT NOT NULL DEFAULT ''"},
+			{"best_buy_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+			{"best_sell_region_id", "INTEGER NOT NULL DEFAULT 0"},
+			{"best_sell_region_name", "TEXT NOT NULL DEFAULT ''"},
+			{"best_sell_price", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+			{"cross_region_gap_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+			{"predicted_gap_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+		} {
+			if err := d.ensureColumn(ctx, "type_predictions", col.name, col.def); err != nil {
+				return err
+			}
+		}
+		if err := d.recomputeOutliersOnce(ctx); err != nil {
 			return err
 		}
 	}
-	if err := d.recomputeOutliersOnce(ctx); err != nil {
-		return err
+	if d.isDomain(DomainIndustry) {
+		for _, col := range []struct{ name, def string }{
+			{"sell_volume", "BIGINT NOT NULL DEFAULT 0"},
+			{"buy_volume", "BIGINT NOT NULL DEFAULT 0"},
+			{"liquidity_score", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
+		} {
+			if err := d.ensureColumn(ctx, "industry_opportunities", col.name, col.def); err != nil {
+				return err
+			}
+		}
 	}
-	for _, col := range []struct{ name, def string }{
-		{"sell_volume", "BIGINT NOT NULL DEFAULT 0"},
-		{"buy_volume", "BIGINT NOT NULL DEFAULT 0"},
-		{"liquidity_score", "DOUBLE PRECISION NOT NULL DEFAULT 0"},
-	} {
-		if err := d.ensureColumn(ctx, "industry_opportunities", col.name, col.def); err != nil {
+	if d.isDomain(DomainMarket) {
+		// Interrupted runs from a previous process are marked as aborted.
+		if _, err := d.exec(ctx, `UPDATE job_runs SET status='aborted', finished_at=? WHERE status='running'`, nowStr()); err != nil {
 			return err
 		}
 	}
-	// Interrupted runs from a previous process are marked as aborted.
-	_, err := d.exec(ctx, `UPDATE job_runs SET status='aborted', finished_at=? WHERE status='running'`, nowStr())
-	return err
+	return nil
 }
 
 // TruncateUTF8 cuts s to at most n bytes without splitting a UTF-8 character
@@ -377,6 +410,15 @@ type Region struct {
 }
 
 func (d *Database) UpsertRegion(ctx context.Context, r Region) error {
+	if err := d.upsertRegionLocal(ctx, r); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "regions", func(peer *Database) error {
+		return peer.upsertRegionLocal(ctx, r)
+	})
+}
+
+func (d *Database) upsertRegionLocal(ctx context.Context, r Region) error {
 	_, err := d.exec(ctx, `INSERT INTO regions (region_id, name, space_class, description) VALUES (?,?,?,?)
 		ON CONFLICT (region_id) DO UPDATE SET name=excluded.name, space_class=excluded.space_class, description=excluded.description`,
 		r.RegionID, r.Name, r.SpaceClass, r.Description)
@@ -385,6 +427,15 @@ func (d *Database) UpsertRegion(ctx context.Context, r Region) error {
 
 // SetRegionClass updates a region's space class.
 func (d *Database) SetRegionClass(ctx context.Context, regionID int, class string) error {
+	if err := d.setRegionClassLocal(ctx, regionID, class); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "regions", func(peer *Database) error {
+		return peer.setRegionClassLocal(ctx, regionID, class)
+	})
+}
+
+func (d *Database) setRegionClassLocal(ctx context.Context, regionID int, class string) error {
 	_, err := d.exec(ctx, `UPDATE regions SET space_class=? WHERE region_id=?`, class, regionID)
 	return err
 }
@@ -408,8 +459,18 @@ func (d *Database) ListRegions(ctx context.Context) ([]Region, error) {
 }
 
 func (d *Database) SetRegionSnapshotMeta(ctx context.Context, regionID int, day string, orders, types int) error {
+	at := nowStr()
+	if err := d.setRegionSnapshotMetaLocal(ctx, regionID, day, at, orders, types); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "regions", func(peer *Database) error {
+		return peer.setRegionSnapshotMetaLocal(ctx, regionID, day, at, orders, types)
+	})
+}
+
+func (d *Database) setRegionSnapshotMetaLocal(ctx context.Context, regionID int, day, at string, orders, types int) error {
 	_, err := d.exec(ctx, `UPDATE regions SET last_snapshot_day=?, last_snapshot_at=?, active_orders=?, active_types=? WHERE region_id=?`,
-		day, nowStr(), orders, types, regionID)
+		day, at, orders, types, regionID)
 	return err
 }
 
@@ -487,6 +548,15 @@ func (d *Database) ListMarketGroups(ctx context.Context) ([]MarketGroup, error) 
 
 // UpsertTypeNames stores type names and market group membership.
 func (d *Database) UpsertTypeNames(ctx context.Context, types []Type) error {
+	if err := d.upsertTypeNamesLocal(ctx, types); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "types", func(peer *Database) error {
+		return peer.upsertTypeNamesLocal(ctx, types)
+	})
+}
+
+func (d *Database) upsertTypeNamesLocal(ctx context.Context, types []Type) error {
 	tx, err := d.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -507,16 +577,35 @@ func (d *Database) UpsertTypeNames(ctx context.Context, types []Type) error {
 }
 
 func (d *Database) UpdateTypeDetails(ctx context.Context, t Type) error {
+	at := nowStr()
+	if err := d.updateTypeDetailsLocal(ctx, t, at); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "types", func(peer *Database) error {
+		return peer.updateTypeDetailsLocal(ctx, t, at)
+	})
+}
+
+func (d *Database) updateTypeDetailsLocal(ctx context.Context, t Type, at string) error {
 	_, err := d.exec(ctx, `INSERT INTO types (type_id, name, market_group_id, volume, packaged_volume, description, details_at)
 		VALUES (?,?,?,?,?,?,?) ON CONFLICT (type_id) DO UPDATE SET name=excluded.name, volume=excluded.volume,
 		packaged_volume=excluded.packaged_volume, description=excluded.description, details_at=excluded.details_at,
 		market_group_id=COALESCE(types.market_group_id, excluded.market_group_id)`,
-		t.TypeID, t.Name, t.MarketGroupID, t.Volume, t.PackagedVolume, t.Description, nowStr())
+		t.TypeID, t.Name, t.MarketGroupID, t.Volume, t.PackagedVolume, t.Description, at)
 	return err
 }
 
 // UpdateTypePrices stores CCP's global average/adjusted prices.
 func (d *Database) UpdateTypePrices(ctx context.Context, prices map[int][2]float64) error {
+	if err := d.updateTypePricesLocal(ctx, prices); err != nil {
+		return err
+	}
+	return d.syncToRefPeers(ctx, "types", func(peer *Database) error {
+		return peer.updateTypePricesLocal(ctx, prices)
+	})
+}
+
+func (d *Database) updateTypePricesLocal(ctx context.Context, prices map[int][2]float64) error {
 	tx, err := d.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err

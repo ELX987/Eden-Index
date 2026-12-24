@@ -132,7 +132,7 @@ func (i *Ingestor) RunContracts(ctx context.Context, rep JobReporter, opt Contra
 	}
 
 	// Line items for contracts we have not seen before.
-	pending, err := i.DB.ContractsNeedingItems(ctx, max(opt.ItemBudget, 1))
+	pending, err := i.contractsDB().ContractsNeedingItems(ctx, max(opt.ItemBudget, 1))
 	if err != nil {
 		return nil, err
 	}
@@ -147,14 +147,14 @@ func (i *Ingestor) RunContracts(ctx context.Context, rep JobReporter, opt Contra
 			// and the item call. Anything else is retried next run.
 			var he *HTTPError
 			if errors.Is(err, ErrNotFound) || (errors.As(err, &he) && he.Status == 403) {
-				_ = i.DB.SetContractItemsStatus(ctx, id, "gone", trimMsg(err.Error()))
+				_ = i.contractsDB().SetContractItemsStatus(ctx, id, "gone", trimMsg(err.Error()))
 			} else {
 				rep.Error(fmt.Sprintf("contract %d items", id), err)
-				_ = i.DB.SetContractItemsStatus(ctx, id, "error", trimMsg(err.Error()))
+				_ = i.contractsDB().SetContractItemsStatus(ctx, id, "error", trimMsg(err.Error()))
 			}
 			return
 		}
-		if err := i.DB.ReplaceContractItems(ctx, id, items); err != nil {
+		if err := i.contractsDB().ReplaceContractItems(ctx, id, items); err != nil {
 			rep.Error(fmt.Sprintf("store contract %d items", id), err)
 			return
 		}
@@ -183,7 +183,7 @@ func (i *Ingestor) RunContracts(ctx context.Context, rep JobReporter, opt Contra
 	}
 
 	rep.Progress("valuing contracts")
-	an := service.NewAnalysis(i.DB)
+	an := service.NewAnalysisWithStores(i.storeSet())
 	valued, err := an.RevalueContracts(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("value contracts: %w", err)
@@ -192,7 +192,7 @@ func (i *Ingestor) RunContracts(ctx context.Context, rep JobReporter, opt Contra
 	if err := an.RecordContractIndex(ctx); err != nil {
 		rep.Error("contract index", err)
 	}
-	if _, err := i.DB.PruneContracts(ctx, 35); err != nil {
+	if _, err := i.contractsDB().PruneContracts(ctx, 35); err != nil {
 		rep.Error("prune contracts", err)
 	}
 	// Types to liquidate need trade history in The Forge (most valuable first).
@@ -242,11 +242,11 @@ func (i *Ingestor) scanContractRegion(ctx context.Context, regionID int, scanAt 
 			DaysToComplete: c.DaysToComplete, DateIssued: normTime(c.DateIssued), DateExpired: normTime(c.DateExpired),
 		})
 	}
-	added, err = i.DB.UpsertContracts(ctx, regionID, rows, scanAt)
+	added, err = i.contractsDB().UpsertContracts(ctx, regionID, rows, scanAt)
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := i.DB.MarkContractsGone(ctx, regionID, scanAt); err != nil {
+	if err := i.contractsDB().MarkContractsGone(ctx, regionID, scanAt); err != nil {
 		return 0, 0, err
 	}
 	return len(rows), added, nil
@@ -320,7 +320,7 @@ func (i *Ingestor) resolveContractNames(ctx context.Context, typeIDs map[int]boo
 
 	// Stations (NPC station ids are below 2^31; player structures need auth
 	// and are shown by id) and issuers.
-	pending, err := i.DB.ContractEntitiesMissingNames(ctx, 5000)
+	pending, err := i.contractsDB().ContractEntitiesMissingNames(ctx, 5000)
 	if err != nil {
 		return err
 	}
@@ -356,7 +356,7 @@ func (i *Ingestor) resolveContractNames(ctx context.Context, typeIDs map[int]boo
 			out = append(out, service.EveName{ID: id, Name: "", Category: cat})
 		}
 	}
-	return i.DB.UpsertNames(ctx, out)
+	return i.contractsDB().UpsertNames(ctx, out)
 }
 
 // resolveCourierRoutes computes high-sec ("secure") jump counts for courier
@@ -365,7 +365,7 @@ func (i *Ingestor) resolveCourierRoutes(ctx context.Context, budget int) (int, e
 	if budget == 0 {
 		return 0, nil
 	}
-	list, err := i.DB.CouriersMissingJumps(ctx, budget)
+	list, err := i.contractsDB().CouriersMissingJumps(ctx, budget)
 	if err != nil {
 		return 0, err
 	}
@@ -384,7 +384,7 @@ func (i *Ingestor) resolveCourierRoutes(ctx context.Context, budget int) (int, e
 				return n, err
 			}
 		}
-		if err := i.DB.SetContractJumps(ctx, c.ContractID, jumps); err != nil {
+		if err := i.contractsDB().SetContractJumps(ctx, c.ContractID, jumps); err != nil {
 			return n, err
 		}
 		n++
@@ -397,18 +397,19 @@ func (i *Ingestor) stationSystem(ctx context.Context, id int64) (int, error) {
 	if id <= 0 || id >= 1<<31-1 {
 		return 0, nil
 	}
-	if sys, ok, err := i.DB.NameSystem(ctx, id); err != nil || ok {
+	contracts := i.contractsDB()
+	if sys, ok, err := contracts.NameSystem(ctx, id); err != nil || ok {
 		return sys, err
 	}
 	st, err := i.ESI.Station(ctx, id)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			_ = i.DB.UpsertNames(ctx, []service.EveName{{ID: id, Category: "unknown", SystemID: -1}})
+			_ = contracts.UpsertNames(ctx, []service.EveName{{ID: id, Category: "unknown", SystemID: -1}})
 			return 0, nil
 		}
 		return 0, err
 	}
-	if err := i.DB.UpsertNames(ctx, []service.EveName{{ID: id, Name: st.Name, Category: "station", SystemID: st.SystemID}}); err != nil {
+	if err := contracts.UpsertNames(ctx, []service.EveName{{ID: id, Name: st.Name, Category: "station", SystemID: st.SystemID}}); err != nil {
 		return 0, err
 	}
 	return st.SystemID, nil
