@@ -144,8 +144,9 @@ function PriceChart({ rows, predictedAvg }) {
 
 function Forecast({ regions, regionId, setRegionId }) {
   const [typeId, setTypeId] = useState(null)
-  const history = useApi(() => (typeId ? api.history(typeId, { regions: regionId, days: 90 }) : Promise.resolve(null)), [typeId, regionId])
-  const forecast = useApi(() => (typeId ? api.prediction(typeId, regionId) : Promise.resolve(null)), [typeId, regionId])
+  const region = regionId || 10000002
+  const history = useApi(() => (typeId ? api.history(typeId, { regions: region, days: 90 }) : Promise.resolve(null)), [typeId, region])
+  const forecast = useApi(() => (typeId ? api.prediction(typeId, region) : Promise.resolve(null)), [typeId, region])
   const names = useTypeNames(typeId ? [typeId] : [])
   const p = forecast.data
   const rows = history.data?.rows ?? []
@@ -155,7 +156,7 @@ function Forecast({ regions, regionId, setRegionId }) {
       <Card>
         <form className="controls" onSubmit={(e) => e.preventDefault()}>
           <TypeSearch onSelect={(t) => setTypeId(t.type_id)} placeholder="Pick an item to forecast…" />
-          <RegionSelect label="Region" regions={regions} value={regionId} onChange={setRegionId} />
+          <RegionSelect label="Region" regions={regions} value={region} onChange={(v) => setRegionId(v ?? 10000002)} />
         </form>
       </Card>
 
@@ -182,9 +183,10 @@ function Forecast({ regions, regionId, setRegionId }) {
 
 export default function Prediction() {
   const { typeId, regionId } = useParams()
+  const region = regionId || 10000002
   const regions = useRegions()
   const names = useTypeNames(typeId ? [Number(typeId)] : [])
-  const detail = useApi(() => (typeId ? api.prediction(typeId, regionId) : Promise.resolve(null)), [typeId, regionId])
+  const detail = useApi(() => (typeId ? api.prediction(typeId, region) : Promise.resolve(null)), [typeId, region])
   const [tab, setTab] = useState('forecast')
   const [selectedRegion, setSelectedRegion] = useState(10000002)
   const [minConfidence, setMinConfidence] = useState(0)

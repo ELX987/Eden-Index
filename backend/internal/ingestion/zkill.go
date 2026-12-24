@@ -107,6 +107,130 @@ func (c *ZkillClient) SystemStats(ctx context.Context, systemID, days int) (*ser
 	return z, nil
 }
 
+// rattingShipTypeIDs are the only hulls counted as ratting ships: Ishtar,
+// Gila and Thunderchild.
+var rattingShipTypeIDs = []int{12005, 17715, 54733}
+
+type zkillKillmailRef struct {
+	KillmailID   int64  `json:"killmail_id"`
+	KillmailTime string `json:"killmail_time"`
+	Victim       struct {
+		ShipTypeID int `json:"ship_type_id"`
+	} `json:"victim"`
+}
+
+// RattingShips30 counts destroyed Ishtar, Gila and Thunderchild hulls in one
+// solar system over the last 30 days. Zkill's stats endpoint only reports
+// ship groups, so the exact hulls are counted from the public killmail feed.
+func (c *ZkillClient) RattingShips30(ctx context.Context, systemID int, now time.Time) (int, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	cutoff := now.Add(-30 * 24 * time.Hour)
+	months := zkillWindowMonths(cutoff, now)
+	allowed := make(map[int]bool, len(rattingShipTypeIDs))
+	for _, id := range rattingShipTypeIDs {
+		allowed[id] = true
+	}
+	seen := map[int64]bool{}
+	count := 0
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base == "" {
+		base = defaultZkillBase
+	}
+	for _, shipType := range rattingShipTypeIDs {
+		for _, ym := range months {
+			for page := 1; page <= 20; page++ {
+				url := fmt.Sprintf("%s/solarSystemID/%d/shipTypeID/%d/year/%d/month/%d/page/%d/",
+					base, systemID, shipType, ym[0], ym[1], page)
+				status, body, err := c.fetchZkill(ctx, url)
+				if err != nil {
+					return 0, err
+				}
+				if status == http.StatusNotFound {
+					break
+				}
+				if status != http.StatusOK {
+					return 0, fmt.Errorf("zkillboard: %s returned %d", url, status)
+				}
+				trimmed := bytes.TrimSpace(body)
+				if len(trimmed) == 0 || trimmed[0] != '[' {
+					break
+				}
+				var items []zkillKillmailRef
+				if err := json.Unmarshal(trimmed, &items); err != nil {
+					return 0, fmt.Errorf("zkillboard: decode killmails: %w", err)
+				}
+				for _, k := range items {
+					if !allowed[k.Victim.ShipTypeID] {
+						continue
+					}
+					if k.KillmailTime != "" {
+						if t, err := time.Parse(time.RFC3339, k.KillmailTime); err == nil {
+							if t.Before(cutoff) || t.After(now.Add(5*time.Minute)) {
+								continue
+							}
+						}
+					}
+					if k.KillmailID != 0 {
+						if seen[k.KillmailID] {
+							continue
+						}
+						seen[k.KillmailID] = true
+					}
+					count++
+				}
+				if len(items) < 200 {
+					break
+				}
+			}
+		}
+	}
+	return count, nil
+}
+
+func zkillWindowMonths(cutoff, now time.Time) [][2]int {
+	start := time.Date(cutoff.UTC().Year(), cutoff.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	out := make([][2]int, 0, 2)
+	for m := start; !m.After(end); m = m.AddDate(0, 1, 0) {
+		out = append(out, [2]int{m.Year(), int(m.Month())})
+	}
+	return out
+}
+
+func (c *ZkillClient) fetchZkill(ctx context.Context, url string) (int, []byte, error) {
+	if err := c.wait(ctx); err != nil {
+		return 0, nil, err
+	}
+	ua := c.UA
+	if ua == "" {
+		ua = "EdenIndex/1.0 (system threat monitor; public Zkillboard statistics)"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "application/json")
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil {
+		return res.StatusCode, nil, err
+	}
+	return res.StatusCode, body, nil
+}
+
 // wait enforces the shared minimum interval between requests. The mutex is
 // only held while checking/reserving a slot, never while sleeping, so a
 // canceled request returns promptly and cannot block other callers.
@@ -318,8 +442,6 @@ func parseZkillStats(systemID int, body []byte) (*service.ZkillStats, error) {
 		}
 		if isZkillMining(lower) {
 			z.MiningShips += engagement
-		} else if isZkillRatting(lower) {
-			z.RattingShips += engagement
 		}
 
 		isk := float64(g.ISKDestroyed)
@@ -530,16 +652,6 @@ func isZkillMining(name string) bool {
 	return false
 }
 
-func isZkillRatting(name string) bool {
-	for _, k := range []string{"battleship", "battlecruiser", "cruiser", "strategic cruiser",
-		"assault frigate", "heavy assault", "command ship", "destroyer"} {
-		if strings.Contains(name, k) {
-			return true
-		}
-	}
-	return false
-}
-
 // runZkillJob refreshes Zkillboard stats for the highest-scoring systems. On
 // a fresh database where vulnerability scores have not been stored yet it
 // falls back to the solar-system catalog so the zkill table still fills on the
@@ -558,15 +670,9 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 	if limit > 1000 {
 		limit = 1000
 	}
-	systems, err := w.DB.SystemVulnerabilityList(ctx, 0, 0, "", limit)
+	ids, err := w.DB.ZkillRefreshSystems(ctx, limit)
 	if err != nil {
 		return err
-	}
-	ids := make([]int, 0, len(systems))
-	for _, sv := range systems {
-		if id := sv.System.SystemID; id > 0 {
-			ids = append(ids, id)
-		}
 	}
 	if len(ids) == 0 {
 		all, err := w.DB.AllSolarSystems(ctx)
@@ -603,7 +709,7 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		z, err := w.zkill.SystemStats(ctx, id, 30)
+		z, err := w.fetchZkillLive(ctx, id)
 		if err != nil {
 			if reported < 25 {
 				rep.Error(fmt.Sprintf("zkill system %d", id), err)
@@ -632,13 +738,8 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 		if err != nil {
 			rep.Error("zkill rescore", err)
 		} else {
-			for _, sv := range scores {
-				if err := w.DB.UpsertSystemVulnerability(ctx, sv); err != nil {
-					if reported < 25 {
-						rep.Error(fmt.Sprintf("zkill rescore system %d", sv.System.SystemID), err)
-						reported++
-					}
-				}
+			if err := w.DB.UpsertSystemVulnerabilities(ctx, scores); err != nil {
+				rep.Error("zkill rescore", err)
 			}
 			rep.Progress(fmt.Sprintf("%d vulnerability scores updated with Zkillboard activity", len(scores)))
 		}
@@ -648,6 +749,21 @@ func (w *Worker) runZkillJob(ctx context.Context, rep JobReporter) error {
 }
 
 const zkillFresh = 24 * time.Hour
+
+// fetchZkillLive fetches the 30-day snapshot and, for systems with activity,
+// counts only Ishtar/Gila/Thunderchild victims from the public killmail feed.
+func (w *Worker) fetchZkillLive(ctx context.Context, systemID int) (*service.ZkillStats, error) {
+	live, err := w.zkill.SystemStats(ctx, systemID, 30)
+	if err != nil {
+		return nil, err
+	}
+	if live.Kills > 0 {
+		if count, err := w.zkill.RattingShips30(ctx, systemID, time.Now().UTC()); err == nil {
+			live.RattingShips = count
+		}
+	}
+	return live, nil
+}
 
 // ZkillEnabled reports whether live Zkillboard refreshes are configured.
 func (w *Worker) ZkillEnabled() bool {
@@ -663,7 +779,7 @@ func (w *Worker) RefreshZkillForSystem(ctx context.Context, systemID int) (*serv
 	if w.zkill == nil {
 		return nil, fmt.Errorf("zkillboard client is not configured")
 	}
-	live, err := w.zkill.SystemStats(ctx, systemID, 30)
+	live, err := w.fetchZkillLive(ctx, systemID)
 	if err != nil {
 		return nil, err
 	}
@@ -696,7 +812,7 @@ func (w *Worker) ZkillForSystem(ctx context.Context, systemID int) (*service.Zki
 		}
 		return nil, fmt.Errorf("zkillboard client is not configured")
 	}
-	live, err := w.zkill.SystemStats(ctx, systemID, 30)
+	live, err := w.fetchZkillLive(ctx, systemID)
 	if err != nil {
 		if stored != nil {
 			return stored, nil

@@ -350,8 +350,14 @@ func (e *costEngine) evaluate(typeID int, runs int, depth int) *evalResult {
 				built = e.evaluate(in.MaterialTypeID, childRuns, depth+1)
 				if built != nil && built.UnitCost > 0 {
 					buildUnit := built.UnitCost
-					if !buyOK || buildUnit <= buyPrice {
+					switch e.Mode {
+					case "full_chain":
+						// Expand every buildable component, regardless of market price.
 						useBuild = true
+					case "optimal":
+						if !buyOK || buildUnit <= buyPrice {
+							useBuild = true
+						}
 					}
 				}
 			}
@@ -805,7 +811,7 @@ func (i *Industry) computeCost(req IndustryCostRequest, graph *IndustryGraph, pr
 		TypeID: typeID, TypeName: graph.typeName(typeID), BlueprintTypeID: recipe.BlueprintTypeID,
 		Activity: recipe.Activity, Quantity: qty, Runs: runs, ProducedQuantity: produced, Mode: mode,
 		AsOf: asOf, SDEVersion: graph.Version, Profile: profile, LocationID: profile.LocationID, RegionID: profile.RegionID,
-		Currency: "ISK", UnitCost: res.UnitCost, TotalCost: res.UnitCost * float64(qty),
+		Currency: "ISK", UnitCost: res.UnitCost, TotalCost: res.UnitCost * float64(produced),
 		Breakdown: bd, Market: market, CostTree: root, Bottlenecks: collectBottlenecks(root, thinSet),
 		Coverage: cov, Confidence: confidence, Warnings: warnings, Invention: invDetail,
 	}

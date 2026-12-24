@@ -659,10 +659,7 @@ func (s *Server) queueGroupHistoryFor(w http.ResponseWriter, r *http.Request, gr
 		return
 	}
 	var ids []int
-	for i, it := range ov.Items {
-		if i >= 150 {
-			break
-		}
+	for _, it := range ov.Items {
 		if it.SellP5 != nil || it.BuyMax != nil {
 			ids = append(ids, it.TypeID)
 		}

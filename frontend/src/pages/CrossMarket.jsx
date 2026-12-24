@@ -56,7 +56,7 @@ export default function CrossMarket() {
 
   const stats = useMemo(() => {
     if (!rows.length) return { bestGap: null, bestConfidence: null, median: null }
-    const bestGap = rows.reduce((best, r) => (!best || r.gap_pct > best.gap_pct ? r : best), null)
+    const bestGap = rows.reduce((best, r) => (!best || Math.abs(r.gap_pct) > Math.abs(best.gap_pct) ? r : best), null)
     const bestConfidence = rows.reduce((best, r) => (!best || r.confidence > best.confidence ? r : best), null)
     return {
       bestGap,
@@ -134,7 +134,8 @@ export default function CrossMarket() {
             </Card>
           )}
 
-          {typeId && detail.data && (
+          {typeId && detail.loading && <Loading label="Reading live gap…" />}
+          {typeId && !detail.loading && detail.data && (
             <Card
               title={<TypeLink id={typeId} name={name(typeId)} size={36} />}
               subtitle={`${detail.data.region.name} vs ${detail.data.hub.short} · snapshot ${detail.data.gap.snapshot_day} · gap before fees; profit after fees; haul cost excluded`}
@@ -184,7 +185,6 @@ export default function CrossMarket() {
               </div>
             </Card>
           )}
-          {typeId && detail.loading && !detail.data && <Loading label="Reading live gap…" />}
           {typeId && detail.error && <ErrorBox error={detail.error} />}
         </>
       )}

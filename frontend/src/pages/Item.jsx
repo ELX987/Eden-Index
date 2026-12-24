@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, csvUrl, FORGE, PLEX_REGION, PLEX_TYPE_ID } from '../api.js'
@@ -14,16 +14,39 @@ export default function Item() {
   const id = Number(useParams().id)
   const info = useApi(() => api.type(id), [id])
   const cmp = useApi(() => api.compare(id), [id])
-  const pending = cmp.data?.history_pending ?? 0
-
-  // While history is being fetched in the background, poll for updates.
-  const cmpData = cmp.data
   const cmpReload = cmp.reload
+  const queuedRef = useRef(null)
+
+  // Fetch trade history on demand when an item is opened (for example from
+  // the market browser). GET requests stay read-only; queue explicitly here.
+  useEffect(() => {
+    if (!id || queuedRef.current === id) return
+    queuedRef.current = id
+    const ctrl = new AbortController()
+    let alive = true
+    api.queueHistory(id, {}, ctrl.signal)
+      .then(() => {
+        if (!alive) return
+        cmpReload()
+      })
+      .catch((e) => {
+        if (!alive || e?.name === 'AbortError') return
+        queuedRef.current = null
+      })
+    return () => {
+      alive = false
+      ctrl.abort()
+      if (queuedRef.current === id) queuedRef.current = null
+    }
+  }, [id, cmpReload])
+
+  const pending = cmp.data?.history_pending ?? 0
+  // While history is being fetched in the background, poll for updates.
   useEffect(() => {
     if (!pending) return
-    const t = setTimeout(() => { if (!document.hidden) cmpReload() }, 4000)
-    return () => clearTimeout(t)
-  }, [pending, cmpData, cmpReload])
+    const t = setInterval(() => { if (!document.hidden) cmpReload() }, 4000)
+    return () => clearInterval(t)
+  }, [pending, cmpReload])
 
   const c = cmp.data?.comparison
   const isPlex = id === PLEX_TYPE_ID

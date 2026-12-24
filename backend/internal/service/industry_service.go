@@ -801,7 +801,7 @@ func (ind *Industry) Forecast(ctx context.Context, req IndustryCostRequest, hori
 	if pred != nil {
 		predSell = pred.PredictedSellP5
 		low, high = pred.Low80, pred.High80
-		confidence = math.Min(confidence, pred.Confidence*100)
+		confidence = math.Min(confidence, pred.Confidence)
 		if horizon > 30 {
 			warnings = append(warnings, "stored forecasts are 30-day models; longer horizons use damped extrapolation")
 		}
@@ -1016,7 +1016,7 @@ func (ind *Industry) Plan(ctx context.Context, req IndustryPlanRequest) (*Indust
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].TotalCost > list[j].TotalCost })
 	warnings := append([]string(nil), cost.Warnings...)
-	revenue := cost.Market.NetSell * float64(cost.Quantity)
+	revenue := cost.Market.NetSell * float64(cost.ProducedQuantity)
 	budgetOK := req.BudgetISK <= 0 || cost.TotalCost <= req.BudgetISK
 	if !budgetOK {
 		warnings = append(warnings, fmt.Sprintf("estimated cost %.0f ISK exceeds budget %.0f ISK", cost.TotalCost, req.BudgetISK))
@@ -1030,7 +1030,7 @@ func (ind *Industry) Plan(ctx context.Context, req IndustryPlanRequest) (*Indust
 		warnings = []string{}
 	}
 	return &IndustryPlanResult{
-		TypeID: cost.TypeID, TypeName: cost.TypeName, OutputQuantity: cost.Quantity, Runs: cost.Runs,
+		TypeID: cost.TypeID, TypeName: cost.TypeName, OutputQuantity: cost.ProducedQuantity, Runs: cost.Runs,
 		Jobs: jobs, JobTimeSeconds: cost.Breakdown.JobTimeSeconds, TotalCost: cost.TotalCost,
 		UnitCost: cost.UnitCost, ExpectedRevenue: revenue,
 		ExpectedProfit: revenue - cost.TotalCost, MarginPct: cost.Market.MarginPct, ROIPct: cost.Market.ROIPct,
@@ -1111,18 +1111,18 @@ func (ind *Industry) BPCValue(ctx context.Context, blueprintID int, me, te, runs
 		return nil, fmt.Errorf("%w: no manufacturing recipe for blueprint %d", ErrInvalidInput, blueprintID)
 	}
 	productID := manuf.OutputTypeID
-	makeCost := func(m int) (*IndustryCostResult, error) {
-		ov := &IndustryOverrides{ME: &m, TE: &te}
+	makeCost := func(m, teVal int) (*IndustryCostResult, error) {
+		ov := &IndustryOverrides{ME: &m, TE: &teVal}
 		return ind.ComputeCost(ctx, IndustryCostRequest{
 			TypeID: productID, Quantity: max(manuf.OutputQuantity, 1) * runs, Mode: "direct",
 			Profile: "npc-max", Overrides: ov, RegionID: regionID, LocationID: regionID,
 		})
 	}
-	cost, err := makeCost(me)
+	cost, err := makeCost(me, te)
 	if err != nil {
 		return nil, err
 	}
-	baseCost, err := makeCost(0)
+	baseCost, err := makeCost(0, 0)
 	if err != nil {
 		baseCost = cost
 	}

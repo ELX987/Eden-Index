@@ -64,7 +64,7 @@ export function localStorageSet(key, value) {
   } catch { /* storage unavailable */ }
 }
 
-const qs = (params) => {
+const qs = (params = {}) => {
   const p = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === '') continue
@@ -97,6 +97,8 @@ export const api = {
   groups: () => request('/groups'),
   groupTrend: (id, params) => request(`/groups/${id}/trend${qs(params)}`),
   group: (id, params) => request(`/groups/${id}${qs(params)}`),
+  queueGroupHistory: (id, params, signal) => request(`/groups/${id}/history${qs(params)}`, { method: 'POST', signal }),
+  queueMarketHistory: (params, signal) => request(`/market/history${qs(params)}`, { method: 'POST', signal }),
   search: (q, limit = 15) => request(`/types/search${qs({ q, limit })}`),
   types: (ids) => request(`/types${qs({ ids })}`),
   type: (id) => request(`/types/${id}`),

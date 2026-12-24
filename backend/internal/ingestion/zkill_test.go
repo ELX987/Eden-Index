@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,7 +38,7 @@ func TestParseZkillStatsClassifiesActivity(t *testing.T) {
 	if z.CapitalEngagements != 5 || z.SuperEngagements != 1 || z.BlackOpsEngagements != 3 {
 		t.Fatalf("capital/super/blackops: %+v", z)
 	}
-	if z.MiningShips != 11 || z.RattingShips != 30 {
+	if z.MiningShips != 11 || z.RattingShips != 0 {
 		t.Fatalf("mining/ratting: %+v", z)
 	}
 	if len(z.TopGroups) == 0 || z.TopGroups[0].Name != "Supercarrier" {
@@ -76,7 +77,7 @@ func TestParseZkillStatsObjectGroupsAndMonths(t *testing.T) {
 		t.Errorf("active pilots = %v", z.ActivePilots)
 	}
 	if z.CapitalEngagements <= 0 || z.SuperEngagements <= 0 || z.BlackOpsEngagements <= 0 ||
-		z.MiningShips <= 0 || z.RattingShips <= 0 {
+		z.MiningShips <= 0 {
 		t.Fatalf("group activity: %+v", z)
 	}
 	if len(z.TopGroups) == 0 || z.TopGroups[0].Name == "" {
@@ -95,8 +96,7 @@ func TestZkillRolling30(t *testing.T) {
 	}
 }
 
-func TestZkillClientFetchesAndHandlesNotFound(t *testing.T) {
-	var path string
+func TestZkillClientFetchesAndHandlesNotFound(t *testing.T) {	var path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		if r.URL.Query().Get("missing") != "" {
@@ -130,5 +130,48 @@ func TestZkillClientFetchesAndHandlesNotFound(t *testing.T) {
 	}
 	if z.Kills != 0 || z.ISKDestroyed != 0 || z.Source != "zkillboard" {
 		t.Fatalf("404 stats: %+v", z)
+	}
+}
+
+func TestRattingShips30CountsOnlyTargetHulls(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/shipTypeID/12005/") && strings.Contains(r.URL.Path, "/month/12/page/1/") {
+			_, _ = w.Write([]byte(`[
+				{"killmail_id":1,"killmail_time":"2026-12-20T10:00:00Z","victim":{"ship_type_id":12005}},
+				{"killmail_id":2,"killmail_time":"2026-12-20T11:00:00Z","victim":{"ship_type_id":670}},
+				{"killmail_id":3,"killmail_time":"2026-12-20T12:00:00Z","victim":{"ship_type_id":12005}}
+			]`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/shipTypeID/17715/") && strings.Contains(r.URL.Path, "/month/11/page/1/") {
+			_, _ = w.Write([]byte(`[
+				{"killmail_id":4,"killmail_time":"2026-11-25T10:00:00Z","victim":{"ship_type_id":17715}},
+				{"killmail_id":5,"killmail_time":"2026-11-01T10:00:00Z","victim":{"ship_type_id":17715}}
+			]`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/shipTypeID/54733/") {
+			_, _ = w.Write([]byte(`[
+				{"killmail_id":6,"killmail_time":"2026-12-01T10:00:00Z","victim":{"ship_type_id":54733}}
+			]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	c := NewZkillClient(srv.URL, "test-agent", 1000)
+	got, err := c.RattingShips30(context.Background(), 30000142, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ishtar victim #1/#3, Gila victim #4 (Nov 1 is outside the 30-day window),
+	// Thunderchild victim #6; attacker-only #2 is ignored.
+	if got != 4 {
+		t.Fatalf("ratting ships = %d, want 4 (paths=%v)", got, paths)
 	}
 }

@@ -137,7 +137,7 @@ export default function Layout() {
             <div key={section}>
               <div className="nav-section">{section}</div>
               {links.map(([to, label, d]) => (
-                <NavLink key={to} to={to} end={to === '/' || to === '/contracts' || to === '/economics'} onClick={() => setOpen(false)} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                <NavLink key={to} to={to} end={to === '/' || to === '/contracts' || to === '/economics' || to === '/industry'} onClick={() => setOpen(false)} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                   <Icon d={d} /> {label}
                 </NavLink>
               ))}

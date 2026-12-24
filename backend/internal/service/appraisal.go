@@ -529,11 +529,14 @@ func (a *Analysis) addPredictions(ctx context.Context, out *Appraisal, location 
 			vs = (predSell/(*it.SellP5) - 1) * 100
 		}
 		it.PredictedVsCurrentPct = ptr(vs)
-		ratio := 0.95
-		if it.SellP5 != nil && *it.SellP5 > 0 && it.BuyMax != nil {
-			ratio = *it.BuyMax / *it.SellP5
+		predBuy := p.PredictedBuyMax * factor
+		if predBuy <= 0 {
+			ratio := 0.95
+			if it.SellP5 != nil && *it.SellP5 > 0 && it.BuyMax != nil {
+				ratio = *it.BuyMax / *it.SellP5
+			}
+			predBuy = predSell * ratio
 		}
-		predBuy := predSell * ratio
 		predSellTotal += predSell * qty
 		predBuyTotal += predBuy * qty
 	}

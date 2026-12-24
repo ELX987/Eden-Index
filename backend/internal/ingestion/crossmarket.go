@@ -3,6 +3,7 @@ package ingestion
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 
 	"eden-index/internal/service"
@@ -101,7 +102,7 @@ processRegions:
 					rep.Error(fmt.Sprintf("crossmarket region %d type %d hub %d", region.RegionID, regionSnap.TypeID, hub.StationID), err)
 					continue
 				}
-				if gap.ProfitUnit <= 0 || gap.GapPct < service.CrossMarketMinGapPct || gap.Confidence < service.CrossMarketMinConfidence {
+				if gap.ProfitUnit <= 0 || math.Abs(gap.GapPct) < service.CrossMarketMinGapPct || gap.Confidence < service.CrossMarketMinConfidence {
 					continue
 				}
 				if err := w.DB.RecordCrossMarketGap(ctx, gap); err != nil {

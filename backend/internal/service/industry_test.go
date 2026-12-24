@@ -130,6 +130,39 @@ func TestDirectAndFullChainCost(t *testing.T) {
 	if built != 1 {
 		t.Fatalf("expected one built child, got %d", built)
 	}
+	// Make the component cheaper to buy than build: optimal buys it, while
+	// full_chain still expands and builds every buildable component.
+	expensiveBuild := map[int]PriceQuote{}
+	for k, v := range prices {
+		expensiveBuild[k] = v
+	}
+	expensiveBuild[100] = PriceQuote{TypeID: 100, SellP5: 60, BuyMax: 50, SellMin: 60, BuyP5: 50, SellVolume: 50000, BuyVolume: 50000, Available: true}
+	fullModes, err := ind.computeCost(IndustryCostRequest{TypeID: 200, Quantity: 1, Mode: "full_chain", Profile: prof, RegionID: ReferenceRegion}, g, expensiveBuild, globals, sci, "2026-12-19")
+	if err != nil {
+		t.Fatal(err)
+	}
+	optModes, err := ind.computeCost(IndustryCostRequest{TypeID: 200, Quantity: 1, Mode: "optimal", Profile: prof, RegionID: ReferenceRegion}, g, expensiveBuild, globals, sci, "2026-12-19")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := func(root *CostNode, typeID int) string {
+		for _, ch := range root.Children {
+			if ch.TypeID == typeID {
+				return ch.Decision
+			}
+		}
+		return ""
+	}
+	if got := decision(fullModes.CostTree, 100); got != "build" {
+		t.Fatalf("full_chain Widget decision = %q, want build", got)
+	}
+	if got := decision(optModes.CostTree, 100); got != "buy" {
+		t.Fatalf("optimal Widget decision = %q, want buy", got)
+	}
+	if fullModes.UnitCost <= optModes.UnitCost {
+		t.Fatalf("full_chain cost %v should exceed optimal cost %v when components are cheaper to buy", fullModes.UnitCost, optModes.UnitCost)
+	}
+
 	if len(full.Bottlenecks) == 0 {
 		t.Fatal("expected bottlenecks")
 	}
@@ -149,6 +182,16 @@ func TestInventionCostAndBatchOutput(t *testing.T) {
 	}
 	if !nearF(res.UnitCost*4, res.TotalCost) {
 		t.Fatalf("total mismatch")
+	}
+	one, err := ind.computeCost(IndustryCostRequest{TypeID: 300, Quantity: 1, Mode: "direct", Profile: "npc-max", RegionID: ReferenceRegion}, g, prices, globals, sci, "2026-12-19")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.Runs != 1 || one.ProducedQuantity != 2 || one.Quantity != 1 {
+		t.Fatalf("single batch runs=%d produced=%d quantity=%d", one.Runs, one.ProducedQuantity, one.Quantity)
+	}
+	if !nearF(one.UnitCost*2, one.TotalCost) {
+		t.Fatalf("batch total cost = %v, want 2 units = %v", one.TotalCost, one.UnitCost*2)
 	}
 	if res.Invention != nil {
 		t.Fatalf("unexpected invention for T1 recipe")
@@ -296,12 +339,21 @@ func TestHistoryForecastPlanAndBPC(t *testing.T) {
 	if len(hist.Series) != 1 || !nearF(hist.Series[0].UnitCost, 435.75) {
 		t.Fatalf("history series = %+v", hist.Series)
 	}
+	if err := db.RecordPrediction(ctx, PricePrediction{
+		TypeID: 200, RegionID: ReferenceRegion, Method: "damped-holt", PredictedSellP5: 500, PredictedBuyMax: 450,
+		Low80: 450, High80: 550, Confidence: 70, HistoryDays: 40, AsOf: day, ComputedAt: day,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	fc, err := ind.Forecast(ctx, base, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fc.TypeID != 200 || len(fc.Sensitivities) != 2 || !nearF(fc.PredictedSellP5, 500) {
 		t.Fatalf("forecast = %+v", fc)
+	}
+	if !nearF(fc.Confidence, 70) {
+		t.Fatalf("forecast confidence = %v, want 70 (not scaled by 100)", fc.Confidence)
 	}
 	planReq := IndustryPlanRequest{IndustryCostRequest: base}
 	planReq.Quantity = 2

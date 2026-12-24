@@ -137,16 +137,16 @@ modelled.
 
 - **`direct`** (default for rankings and plans): buy every input at market
   price; do not build components.
-- **`full_chain`** and **`optimal`**: recursively evaluate buildable inputs.
-  A component is built when its evaluated unit cost is no greater than its
-  market buy price (or no market price exists); otherwise it is bought.
+- **`full_chain`**: recursively build every buildable component, regardless
+  of market price.
+- **`optimal`**: recursively evaluate buildable inputs and build a component
+  only when its evaluated unit cost is no greater than its market buy price
+  (or no market price exists); otherwise it is bought.
   Evaluation is memoized, capped at depth 24 and 1000 nodes, and cycles fall
   back to a market purchase with a warning.
 
-In the current engine `full_chain` and `optimal` use the same
-build-if-cheaper comparison; they differ only in the mode label. The cost tree
-reports each node as `build` or `buy`, its quantity, unit cost, total cost,
-cost share, price source and confidence flags.
+The cost tree reports each node as `build` or `buy`, its quantity, unit cost,
+total cost, cost share, price source and confidence flags.
 
 ### Margin, ROI, confidence
 
@@ -228,8 +228,8 @@ thin names. Bottlenecks rank the largest cost nodes.
   and order fees beyond sales tax/broker fee are not deducted.
 - **Rankings vs calculator:** stored opportunity rankings use direct costs for
   speed; open the calculator for full-chain build/buy comparisons, invention
-  details and sensitivities. `full_chain` and `optimal` currently share the
-  same comparison rule.
+  details and sensitivities. `full_chain` builds every buildable component,
+  while `optimal` chooses the cheaper of build or buy at each step.
 - **History and forecast:** history uses stored snapshot days and current
   global prices/SCI; forecasts reuse 30-day price predictions and assume
   current build costs remain representative. They are statistical estimates,

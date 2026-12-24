@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, csvUrl, FORGE } from '../api.js'
@@ -57,13 +57,35 @@ export default function MarketBrowser() {
 function GroupView({ ov, regionName, onGroup, gid, region, month, reload, loading }) {
   const isRef = region === FORGE
   const items = ov.items ?? []
-  const missingMoM = items.filter((i) => (i.sell_p5 || i.buy_max) && i.mom_pct == null).length
-  // History for items in this group is fetched on demand; refresh once while it fills in.
+  const missingStats = items.filter((i) => (i.sell_p5 || i.buy_max) && (i.mom_pct == null || i.mom_source === 'orders' || i.month_volume == null)).length
+  const queuedRef = useRef('')
+  // History and stats for items in this group are fetched on demand. Explicitly
+  // queue the missing history after the read-only overview loads.
   useEffect(() => {
-    if (!gid || missingMoM === 0) return
-    const t = setTimeout(() => { if (!document.hidden) reload() }, 25000)
-    return () => clearTimeout(t)
-  }, [gid, missingMoM, reload])
+    if (!gid || !items.length) return
+    const key = `${gid}:${region}:${month}`
+    if (queuedRef.current === key) return
+    queuedRef.current = key
+    const ctrl = new AbortController()
+    let alive = true
+    api.queueGroupHistory(gid, { region, month, limit: 500 }, ctrl.signal)
+      .then(() => { if (alive) reload() })
+      .catch((e) => {
+        if (!alive || e?.name === 'AbortError') return
+        queuedRef.current = ''
+      })
+    return () => {
+      alive = false
+      ctrl.abort()
+      if (queuedRef.current === key) queuedRef.current = ''
+    }
+  }, [gid, region, month, items.length, reload])
+  // Keep refreshing while the background history queue fills in the table.
+  useEffect(() => {
+    if (!gid || missingStats === 0) return
+    const t = setInterval(() => { if (!document.hidden) reload() }, 25000)
+    return () => clearInterval(t)
+  }, [gid, missingStats, reload])
 
   return (
     <>
@@ -117,7 +139,7 @@ function GroupView({ ov, regionName, onGroup, gid, region, month, reload, loadin
       {gid > 0 && (
         <Card
           title="Items"
-          subtitle={`${items.length < ov.total_items ? `Top ${items.length} of ${ov.total_items} by liquidity. ` : ''}Month columns fill in as trade history is fetched on demand; ° marks MoM taken from order-book averages instead${missingMoM ? ` (${missingMoM} pending)` : ''}.`}
+          subtitle={`${items.length < ov.total_items ? `Top ${items.length} of ${ov.total_items} by liquidity. ` : ''}Month columns fill in as trade history is fetched on demand; ° marks MoM taken from order-book averages instead${missingStats ? ` (${missingStats} pending)` : ''}.`}
         >
           <SortTable
             rows={items}

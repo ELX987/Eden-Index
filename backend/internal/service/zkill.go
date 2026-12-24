@@ -17,9 +17,9 @@ type ZkillGroup struct {
 }
 
 // ZkillStats is the external Zkillboard activity snapshot for one solar
-// system over a 30-day window. Kills are ships destroyed; mining and ratting
-// counts are destroyed/lost hulls in those ship groups, used as activity
-// proxies. It supplements the MER/ESI threat inputs.
+// system over a 30-day window. Kills are ships destroyed; mining counts are
+// destroyed/lost hulls in mining groups and ratting counts destroyed Ishtar,
+// Gila and Thunderchild hulls. It supplements the MER/ESI threat inputs.
 type ZkillStats struct {
 	SystemID            int          `json:"system_id"`
 	Kills               float64      `json:"kills_30d"`
@@ -78,6 +78,36 @@ func (d *Database) UpsertZkillStats(ctx context.Context, z ZkillStats) error {
 		z.MiningShips, z.RattingShips, z.ActivePilots, z.ActivityScore,
 		string(top), source)
 	return err
+}
+
+// ZkillRefreshSystems returns up to limit systems for the Zkillboard job:
+// systems that already have a Zkill snapshot come first so existing rows are
+// refreshed (and not orphaned when the catalog expands), followed by the
+// highest-scoring systems without one.
+func (d *Database) ZkillRefreshSystems(ctx context.Context, limit int) ([]int, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := d.query(ctx, `SELECT st.system_id
+		FROM system_stats st
+		LEFT JOIN system_zkill z ON z.system_id = st.system_id
+		ORDER BY CASE WHEN z.system_id IS NOT NULL THEN 0 ELSE 1 END, st.score DESC, st.system_id
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int, 0, limit)
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
 }
 
 // ZkillStats returns the stored Zkillboard snapshot for a system, or nil when

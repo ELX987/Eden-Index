@@ -530,9 +530,13 @@ func newSideEffectServer(t *testing.T) (http.Handler, *service.Database, *ingest
 
 	var zkHits, type35Hits atomic.Int64
 	zk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		zkHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"shipsDestroyed":7,"shipsLost":2,"iskDestroyed":1000,"iskLost":200}`))
+		if strings.Contains(r.URL.Path, "/stats/") {
+			zkHits.Add(1)
+			_, _ = w.Write([]byte(`{"shipsDestroyed":7,"shipsLost":2,"iskDestroyed":1000,"iskLost":200}`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
 	}))
 	t.Cleanup(zk.Close)
 	esi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

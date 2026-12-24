@@ -84,7 +84,7 @@ export default function IndustryPlans() {
   }
   const savePlan = () => {
     if (!result) return
-    const name = planName.trim() || `${result.type_name} × ${result.quantity}`
+    const name = planName.trim() || `${result.type_name} × ${result._request?.quantity ?? result.output_quantity}`
     const item = { id: `plan-${Date.now()}`, name, createdAt: new Date().toISOString(), request: result._request, result: { ...result, _request: undefined, summary: undefined } }
     persistPlans([item, ...savedPlans.filter((p) => p.name !== name)].slice(0, 20))
     setPlanName('')
@@ -92,9 +92,17 @@ export default function IndustryPlans() {
   const loadPlan = (id) => {
     const found = savedPlans.find((p) => p.id === id)
     if (!found) return
+    const req = found.request ?? {}
     setResult({ ...found.result, _request: found.request })
     setType({ type_id: found.result.type_id, name: found.result.type_name })
-    setQuantity(found.result.output_quantity)
+    setQuantity(req.quantity ?? found.result.output_quantity ?? 1)
+    setProfileId(req.profile || 'npc-max')
+    setMode(req.mode || 'direct')
+    setRegionId(req.region_id || FORGE)
+    setDeadlineDays(req.deadline_days ?? 0)
+    setBudget(req.budget_isk ?? 0)
+    setMeOverride(req.overrides?.me != null ? String(req.overrides.me) : '')
+    setTeOverride(req.overrides?.te != null ? String(req.overrides.te) : '')
     setError(null)
   }
 
@@ -134,7 +142,7 @@ export default function IndustryPlans() {
       {result && (
         <>
           <div className="grid grid-4">
-            <div className="stat"><div className="stat-label">Target</div><div className="stat-value" style={{ fontSize: 18 }}><TypeLink id={result.type_id} name={result.type_name} size={20} /></div><div className="stat-sub">{result.output_quantity.toLocaleString()} units · {result.runs} run{result.runs === 1 ? '' : 's'}</div></div>
+            <div className="stat"><div className="stat-label">Target</div><div className="stat-value" style={{ fontSize: 18 }}><TypeLink id={result.type_id} name={result.type_name} size={20} /></div><div className="stat-sub">{result._request?.quantity != null && result._request.quantity !== result.output_quantity ? `${result._request.quantity.toLocaleString()} requested · ` : ''}{result.output_quantity.toLocaleString()} produced · {result.runs} run{result.runs === 1 ? '' : 's'}</div></div>
             <div className="stat"><div className="stat-label">Estimated cost</div><div className="stat-value">{isk(result.total_cost)}</div><div className="stat-sub">{isk(result.unit_cost, 2)} / unit · budget {result.budget_ok ? 'OK' : 'exceeded'}</div></div>
             <div className="stat"><div className="stat-label">Expected revenue</div><div className="stat-value">{isk(result.expected_revenue)}</div><div className="stat-sub">profit {isk(result.expected_profit)} · margin {pct(result.margin_pct)}</div></div>
             <div className="stat"><div className="stat-label">Jobs &amp; time</div><div className="stat-value">{result.jobs} job{result.jobs === 1 ? '' : 's'}</div><div className="stat-sub">{formatDuration(result.job_time_seconds)} · deadline {result.deadline_ok ? 'OK' : 'missed'}</div></div>
@@ -195,7 +203,7 @@ export default function IndustryPlans() {
 
           <Card title="Save this plan" subtitle="Saved plans stay in this browser only.">
             <div className="controls">
-              <label className="field">Plan name<input type="text" value={planName} onChange={(e) => setPlanName(e.target.value)} placeholder={`${result.type_name} × ${result.quantity}`} maxLength={80} /></label>
+              <label className="field">Plan name<input type="text" value={planName} onChange={(e) => setPlanName(e.target.value)} placeholder={`${result.type_name} × ${result._request?.quantity ?? result.output_quantity}`} maxLength={80} /></label>
               <button type="button" className="ghost" onClick={savePlan}>Save plan</button>
             </div>
           </Card>

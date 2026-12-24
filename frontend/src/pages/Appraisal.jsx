@@ -16,6 +16,23 @@ Damage Control II
 
 const JITA = 60003760
 
+function oreMultibuyLine(row) {
+  const qty = Math.max(1, Math.ceil(Number(row.ore_units) || 0))
+  return `${row.ore_name}\t${qty}`
+}
+
+function compressionMultibuy(rows) {
+  const totals = new Map()
+  for (const row of rows) {
+    const units = Number(row.ore_units)
+    if (!row.ore_name || !Number.isFinite(units) || units <= 0) continue
+    totals.set(row.ore_name, (totals.get(row.ore_name) ?? 0) + units)
+  }
+  return [...totals.entries()]
+    .map(([name, units]) => `${name}\t${Math.ceil(units)}`)
+    .join('\n')
+}
+
 export default function Appraisal() {
   const regions = useRegions()
   const hubs = useHubs()
@@ -318,7 +335,11 @@ export default function Appraisal() {
       )}
 
       {res?.compression?.length > 0 && (
-        <Card title="Compression" subtitle={`Cheapest compressed source at ${locName(res.location_id)}. Compression is 1:1 by quantity; ore/moon ore saves 99% volume, ice and gas save 90%.`}>
+        <Card
+          title="Compression"
+          subtitle={`Cheapest compressed source at ${locName(res.location_id)}. Compression is 1:1 by quantity; ore/moon ore saves 99% volume, ice and gas save 90%.`}
+          actions={<button type="button" className="ghost small" onClick={() => copyText(compressionMultibuy(res.compression), 'Copied ore multibuy')}>Copy all multibuy</button>}
+        >
           <SortTable
             rows={res.compression}
             rowKey={(r) => `${r.target_type_id}-${r.ore_type_id}`}
@@ -333,6 +354,9 @@ export default function Appraisal() {
               { key: 'compressed_units', label: 'Compressed units', num: true, render: (r) => num(r.compressed_units) },
               { key: 'compressed_volume', label: 'Compressed m³', num: true, render: (r) => (r.compressed_volume != null ? num(r.compressed_volume) : '—') },
               { key: 'cost', label: 'Cost', num: true, render: (r) => isk(r.cost) },
+              { key: 'copy', label: 'Multibuy', sortable: false, render: (r) => (
+                <button type="button" className="ghost small" title={`Copy ${r.ore_name} × ${Math.ceil(Number(r.ore_units) || 0)} for EVE multibuy`} onClick={() => copyText(oreMultibuyLine(r), `Copied ${r.ore_name} multibuy`)}>Copy</button>
+              ) },
             ]}
           />
         </Card>

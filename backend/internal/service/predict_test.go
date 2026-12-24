@@ -99,6 +99,24 @@ func TestHoltForecast(t *testing.T) {
 	}
 }
 
+func TestDampedHoltTrendUsesFullWindowSpan(t *testing.T) {
+	const (
+		n     = 20
+		slope = 0.01
+	)
+	y := make([]float64, n)
+	for i := range y {
+		y[i] = 10 + slope*float64(i)
+	}
+	_, trend, _, constant := dampedHoltForecast(y)
+	if !constant {
+		t.Fatal("expected exponential-smoothing path for 20 points")
+	}
+	if math.Abs(trend-slope) > 1e-6 {
+		t.Fatalf("trend = %v, want %v (not divided by 7)", trend, slope)
+	}
+}
+
 func TestPredictInsufficientHistory(t *testing.T) {
 	db, ctx, analysis := newPredictTestDB(t)
 	rows := make([]HistoryRow, 0, 5)

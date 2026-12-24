@@ -397,8 +397,9 @@ function Indices({ range }) {
       if (r.metric === 'price_change_weighted') {
         byMonth[r.day] ??= {}
         byMonth[r.day][primary] = (byMonth[r.day][primary] ?? 0) + r.value
-      } else {
-        subs[r.key] = { key: r.key, primary, sub, change: r.value, day: r.day }
+      } else if (r.metric === 'price_change') {
+        const prev = subs[r.key]
+        if (!prev || r.day > prev.day) subs[r.key] = { key: r.key, primary, sub, change: r.value, day: r.day }
       }
     }
     const level = {}

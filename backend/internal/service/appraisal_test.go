@@ -175,6 +175,42 @@ func TestAppraiseWithOptionsPercentAndPrediction(t *testing.T) {
 	}
 }
 
+func TestAppraisalPredictedBuyUsesStoredBuyMax(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDatabase("sqlite", filepath.Join(t.TempDir(), "appraisal-pred.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	g := 1857
+	if err := db.UpsertRegion(ctx, Region{RegionID: ReferenceRegion, Name: "The Forge", SpaceClass: "Empire"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertTypeNames(ctx, []Type{{TypeID: 34, Name: "Tritanium", MarketGroupID: &g}}); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	p := func(x float64) *float64 { return &x }
+	if err := db.ReplaceSnapshot(ctx, ReferenceHub, day, []Snapshot{
+		{TypeID: 34, SellP5: p(4), SellMin: p(3.9), BuyMax: p(3.5)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordPrediction(ctx, PricePrediction{
+		TypeID: 34, RegionID: ReferenceRegion, Method: "damped-holt",
+		PredictedSellP5: 6, PredictedBuyMax: 5, Low80: 5, High80: 7, AsOf: day, ComputedAt: day,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewAnalysis(db).AppraiseWithOptions(ctx, "Tritanium 1000", ReferenceHub, AppraisalOptions{PricePercent: 50, RefineYield: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(res.Totals.PredictedSell, 3000) || !near(res.Totals.PredictedBuy, 2500) {
+		t.Fatalf("predicted totals sell=%v buy=%v, want 3000/2500", res.Totals.PredictedSell, res.Totals.PredictedBuy)
+	}
+}
+
 func TestAppraiseRefiningAndCompression(t *testing.T) {
 	ctx := context.Background()
 	db, err := NewDatabase("sqlite", filepath.Join(t.TempDir(), "refine.db"))

@@ -367,7 +367,10 @@ func (d *Database) PredictionCount(ctx context.Context, regionID int) (int, erro
 func dampedHoltForecast(y []float64) (level, trend, sigma float64, constant bool) {
 	n := len(y)
 	level = mean(y[:min(7, n)])
-	trend = (mean(y[n-7:]) - level) / 7
+	// The first and last 7-day windows are centred 3 days from each end, so
+	// their centres are (n-7) days apart (not 7).
+	span := math.Max(1, float64(n-7))
+	trend = (mean(y[n-7:]) - level) / span
 	if trend > 0.15 {
 		trend = 0.15
 	}

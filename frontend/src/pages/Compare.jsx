@@ -168,7 +168,13 @@ function MonthlyCompare({ types, names, regionIds, regionName }) {
   const regionKey = regionIds.join(',')
   const [queue, setQueue] = useState({ pending: false, count: 0, error: null })
   const [polling, setPolling] = useState(false)
+  const [pollRounds, setPollRounds] = useState(0)
   const queuedRef = useRef(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const monthly = useApi(
     (signal) => (t && regionIds.length ? api.monthly(t, { regions: regionIds }, signal) : Promise.resolve([])),
     [t, regionKey],
@@ -176,7 +182,7 @@ function MonthlyCompare({ types, names, regionIds, regionName }) {
   )
   const monthlyRows = useMemo(() => (Array.isArray(monthly.data) ? monthly.data : (monthly.data?.rows ?? [])), [monthly.data])
   const serverPending = typeof monthly.data?.history_pending === 'number' ? monthly.data.history_pending : null
-  const hasRows = monthlyRows.length > 0
+  const allRegionsHaveRows = regionIds.every((rid) => monthlyRows.some((m) => m.region_id === rid))
   const series = regionIds.map((rid, i) => ({ key: String(rid), label: regionName(rid), color: SERIES[i % 8] }))
   const rows = useMemo(() => {
     const by = {}
@@ -186,36 +192,47 @@ function MonthlyCompare({ types, names, regionIds, regionName }) {
 
   useEffect(() => {
     if (!t || !regionIds.length || monthly.loading || monthly.error || !monthly.data) return
-    if (serverPending) setPolling(true)
+    if (serverPending) {
+      setPollRounds(0)
+      setPolling(true)
+    }
   }, [t, regionKey, monthly.loading, monthly.error, monthly.data, serverPending, regionIds.length])
 
+  // Poll until every selected region has rows, with a bounded number of rounds
+  // for regions that genuinely have no trade history.
   useEffect(() => {
-    if (hasRows && polling) setPolling(false)
-  }, [hasRows, polling])
+    if (!polling) return
+    if (allRegionsHaveRows || pollRounds >= 24) {
+      setPolling(false)
+      return
+    }
+    const t = setTimeout(() => setPollRounds((n) => n + 1), 15000)
+    return () => clearTimeout(t)
+  }, [polling, allRegionsHaveRows, pollRounds])
 
-  // Queue missing trade history explicitly once per item/region selection when
-  // the server does not already report a pending queue count.
+  // Queue missing trade history explicitly once per item/region selection.
   useEffect(() => {
-    if (!t || !regionIds.length || serverPending !== null || hasRows) return
+    if (!t || !regionIds.length || allRegionsHaveRows) return
     if (monthly.loading || monthly.error || !monthly.data) return
     const key = `${t}:${regionKey}`
     if (queuedRef.current === key) return
     queuedRef.current = key
-    const ctrl = new AbortController()
-    let alive = true
     setQueue({ pending: true, count: 0, error: null })
-    api.queueHistory(t, { regions: regionIds }, ctrl.signal).then((r) => {
-      if (!alive) return
+    api.queueHistory(t, { regions: regionIds }).then((r) => {
+      if (!mountedRef.current) return
       const n = r?.history_pending ?? 0
       setQueue({ pending: false, count: n, error: null })
-      if (n > 0) setPolling(true)
+      if (n > 0) {
+        setPollRounds(0)
+        setPolling(true)
+      }
     }).catch((e) => {
-      if (!alive || e?.name === 'AbortError') return
+      if (!mountedRef.current) return
+      queuedRef.current = null
       setQueue({ pending: false, count: 0, error: e })
     })
-    return () => { alive = false; ctrl.abort() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, regionKey, monthly.loading, monthly.error, monthly.data, serverPending, hasRows])
+  }, [t, regionKey, monthly.loading, monthly.error, monthly.data, allRegionsHaveRows])
 
   if (!t) return null
   return (
@@ -232,7 +249,7 @@ function MonthlyCompare({ types, names, regionIds, regionName }) {
       <ErrorBox error={monthly.error} />
       <ErrorBox error={queue.error} />
       {queue.pending && <div className="notice" role="status">Checking the history queue for {names[t] ?? `#${t}`}…</div>}
-      {(queue.count > 0 || serverPending > 0) && !hasRows && (
+      {(queue.count > 0 || serverPending > 0) && !allRegionsHaveRows && (
         <div className="notice" role="status">
           Fetching missing trade history for {names[t] ?? `#${t}`} in {regionIds.length} region{regionIds.length === 1 ? '' : 's'}
           {queue.count > 0 ? ` (${queue.count} queued)` : ''}. The chart updates automatically when rows arrive.
