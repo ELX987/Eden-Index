@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,6 +119,7 @@ type zkillKillRef struct {
 
 type zkillEntry struct {
 	KillmailID   int64  `json:"killmail_id"`
+	KillID       int64  `json:"killID"`
 	Hash         string `json:"hash"`
 	KillmailHash string `json:"killmail_hash"`
 	Zkb          struct {
@@ -133,7 +135,11 @@ func (e zkillEntry) ref() zkillKillRef {
 	if h == "" {
 		h = strings.TrimSpace(e.KillmailHash)
 	}
-	return zkillKillRef{KillmailID: e.KillmailID, Hash: h}
+	id := e.KillmailID
+	if id == 0 {
+		id = e.KillID
+	}
+	return zkillKillRef{KillmailID: id, Hash: h}
 }
 
 func parseZkillKillmailRefs(body []byte, wantID int64) ([]zkillKillRef, error) {
@@ -240,6 +246,91 @@ func (c *ZkillClient) killmailHash(ctx context.Context, id int64) (string, error
 	return hash, nil
 }
 
+// parseZkillRelatedRefs extracts killmail ids and hashes from a zKillboard
+// related response. The live related endpoint returns a nested summary object
+// (summary.teamA.kills / summary.teamB.kills) whose entries use killID plus
+// zkb.hash, while older/simplified responses use flat arrays of
+// {killmail_id, zkb.hash} objects. Both shapes are accepted.
+func parseZkillRelatedRefs(body []byte) ([]zkillKillRef, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if !json.Valid(trimmed) {
+		return nil, errors.New("invalid JSON response")
+	}
+	found := map[int64]string{}
+	var walk func(raw json.RawMessage, hintID int64) error
+	walk = func(raw json.RawMessage, hintID int64) error {
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+			return nil
+		}
+		switch raw[0] {
+		case '[':
+			var items []json.RawMessage
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return err
+			}
+			for _, item := range items {
+				if err := walk(item, 0); err != nil {
+					return err
+				}
+			}
+			return nil
+		case '{':
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				return err
+			}
+			var entry zkillEntry
+			if err := json.Unmarshal(raw, &entry); err == nil {
+				r := entry.ref()
+				id := r.KillmailID
+				if id == 0 {
+					id = hintID
+				}
+				hash := strings.TrimSpace(r.Hash)
+				if id > 0 && validKillmailHash(hash) {
+					if cur, ok := found[id]; !ok || hash < cur {
+						found[id] = hash
+					}
+				}
+			}
+			keys := make([]string, 0, len(obj))
+			for k := range obj {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				childHint := int64(0)
+				if n, err := strconv.ParseInt(strings.TrimSpace(k), 10, 64); err == nil && n > 0 {
+					childHint = n
+				}
+				if err := walk(obj[k], childHint); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return nil
+		}
+	}
+	if err := walk(trimmed, 0); err != nil {
+		return nil, errors.New("invalid JSON response")
+	}
+	ids := make([]int64, 0, len(found))
+	for id := range found {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]zkillKillRef, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, zkillKillRef{KillmailID: id, Hash: found[id]})
+	}
+	return out, nil
+}
+
 func (c *ZkillClient) relatedRefs(ctx context.Context, systemID int, timestamp string) ([]zkillKillRef, []byte, error) {
 	base := strings.TrimRight(c.BaseURL, "/")
 	if base == "" {
@@ -256,7 +347,7 @@ func (c *ZkillClient) relatedRefs(ctx context.Context, systemID int, timestamp s
 	if status != http.StatusOK {
 		return nil, nil, fmt.Errorf("zkillboard related %d/%s: returned %d", systemID, timestamp, status)
 	}
-	refs, err := parseZkillKillmailRefs(body, 0)
+	refs, err := parseZkillRelatedRefs(body)
 	if err != nil {
 		return nil, nil, fmt.Errorf("zkillboard related %d/%s: %v", systemID, timestamp, err)
 	}
@@ -459,6 +550,8 @@ func parseZkillURL(u *url.URL) (parsedReference, error) {
 		return parsedReference{Ref: &refSpec{
 			ID: id, Kind: combatSourceZkill, SourceURL: canonicalZkillKillURL(id),
 		}}, nil
+	case "battle":
+		return parsedReference{}, errors.New("zkillboard /battle/ URLs are not supported; paste the related report URL (https://zkillboard.com/related/<system_id>/<YYYYMMDDHHMM>/)")
 	case "related":
 		if len(segments) < 3 {
 			return parsedReference{}, errors.New("zkillboard related URL requires system and timestamp")
@@ -1153,6 +1246,9 @@ func (ci *CombatImporter) ProcessJob(ctx context.Context, jobID string) error {
 		return ci.failJob(jobID, warnings, 0, err)
 	}
 	source := deriveJobSource(related, resolved)
+	if err := ci.Combat.SetImportJobSource(ctx, jobID, source); err != nil {
+		warnings = append(warnings, fmt.Sprintf("record import source: %s", sanitizeErrorMessage(err)))
+	}
 	sourceURL := strings.TrimSpace(req.SourceURL)
 	if sourceURL == "" {
 		if related != nil {

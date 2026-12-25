@@ -133,6 +133,9 @@ func (c *Combat) ListBattles(ctx context.Context, f BattleFilter) (BattleListRes
 		args = append(args, f.To)
 	}
 	if src := strings.TrimSpace(f.Source); src != "" {
+		if strings.EqualFold(src, "related") {
+			src = "zkill-related"
+		}
 		where = append(where, "LOWER(source)=LOWER(?)")
 		args = append(args, cleanString(src, 64))
 	}

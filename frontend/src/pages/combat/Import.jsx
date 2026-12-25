@@ -26,20 +26,21 @@ const SOURCE_LABELS = {
   zkill: 'zKillboard',
   manual: 'Manual',
   related: 'Related battles',
+  'zkill-related': 'Related (zKillboard)',
+  'zkill-archive': 'zKillboard archive',
 }
 
 const SCOPE_OPTIONS = [
   ['system', 'System'],
   ['constellation', 'Constellation'],
   ['region', 'Region'],
-  ['global', 'Global'],
 ]
 
 const EXAMPLES = [
   {
-    label: 'zKillboard battle URL',
-    value: 'https://zkillboard.com/battle/12345678/',
-    hint: 'Battle report URL; the backend resolves related killmails.',
+    label: 'zKillboard related battle URL',
+    value: 'https://zkillboard.com/related/30000142/202605011200/',
+    hint: 'Related report URL (system id + YYYYMMDDHHMM timestamp); the backend resolves its killmails.',
   },
   {
     label: 'ESI killmail URL',
@@ -236,7 +237,7 @@ export default function CombatImport() {
         <div>
           <h1>Import battle</h1>
           <p>
-            Submit a zKillboard battle URL, ESI killmail links, killmail IDs, killmail JSON payloads or a killmail CSV.
+            Submit a zKillboard related report URL, ESI killmail links, killmail IDs, killmail JSON payloads or a killmail CSV.
             Imports are deduplicated, valued and grouped into battle clusters by the backend.
           </p>
         </div>
@@ -271,7 +272,7 @@ export default function CombatImport() {
                 <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Fight at the gate" />
               </label>
               <label className="field">Source URL (optional)
-                <input type="url" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://zkillboard.com/battle/…" />
+                <input type="url" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://zkillboard.com/related/30000142/202605011200/" />
               </label>
               <label className="field">JSON or CSV file (max 512 KiB)
                 <input ref={fileInputRef} type="file" accept=".json,.csv,application/json,text/csv,text/plain" onChange={onFileChange} />
@@ -294,7 +295,7 @@ export default function CombatImport() {
                 rows={8}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={'https://zkillboard.com/battle/12345678/\n123456789, 987654321\nkillmail_id,hash\n123456789,abcdef0123456789abcdef0123456789'}
+                placeholder={'https://zkillboard.com/related/30000142/202605011200/\n123456789, 987654321\nkillmail_id,hash\n123456789,abcdef0123456789abcdef0123456789'}
               />
             </label>
 

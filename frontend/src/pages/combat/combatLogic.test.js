@@ -19,6 +19,8 @@ import {
   validateImportFileSize,
 } from './combatLogic.js'
 
+const fullCsv = 'killmail_id,occurred_at,system_id,victim_character_id,victim_ship_type_id\n123456789,2026-05-01T12:00:00Z,30000142,90000001,587'
+
 test('buildBattleParams emits only active filters and typed numbers', () => {
   assert.deepEqual(buildBattleParams({}), {})
   const params = buildBattleParams({
@@ -96,10 +98,11 @@ test('parseBattleFilters and URL serialisation round-trip', () => {
 
 test('detectInputKind and CSV killmail_id,hash parsing', () => {
   assert.equal(detectInputKind('   '), 'empty')
-  assert.equal(detectInputKind('https://zkillboard.com/battle/123456/'), 'text')
+  assert.equal(detectInputKind('https://zkillboard.com/related/30000142/202605011200/'), 'text')
   assert.equal(detectInputKind('{"killmail_id": 123}'), 'json')
   assert.equal(detectInputKind('[{"killmail_id": 1}]'), 'json')
   assert.equal(detectInputKind('killmail_id,hash\n123456789,abcdef0123456789abcdef0123456789'), 'csv')
+  assert.equal(detectInputKind(fullCsv), 'csv')
   assert.equal(detectInputKind('123456789,abcdef0123456789abcdef0123456789'), 'csv')
   assert.equal(detectInputKind('123456789, 987654321'), 'text')
 
@@ -110,6 +113,8 @@ test('detectInputKind and CSV killmail_id,hash parsing', () => {
   })
   const noHeader = parseKillmailCsv('123456789,abcdef0123456789abcdef0123456789\n')
   assert.deepEqual(noHeader.killmail_ids, [123456789])
+  const full = parseKillmailCsv(fullCsv)
+  assert.deepEqual(full, { killmail_ids: [], killmail_hashes: [] })
 })
 
 test('JSON killmail input parsing accepts payloads and wrapped lists', () => {
@@ -118,24 +123,41 @@ test('JSON killmail input parsing accepts payloads and wrapped lists', () => {
   assert.equal(single.payloads[0].killmail_id, 123)
   const list = parseKillmailJson('[{"killmail_id":1},{"killmail_id":2}]')
   assert.equal(list.payloads.length, 2)
-  const wrapped = parseKillmailJson('{"killmail_ids":[1234567890],"killmail_hashes":["abcdef"],"references":["https://zkillboard.com/battle/1/"]}')
+  const wrapped = parseKillmailJson('{"killmail_ids":[1234567890],"killmail_hashes":["abcdef"],"references":["https://zkillboard.com/related/30000142/202605011200/"]}')
   assert.deepEqual(wrapped.killmail_ids, [1234567890])
   assert.deepEqual(wrapped.killmail_hashes, ['abcdef'])
-  assert.deepEqual(wrapped.references, ['https://zkillboard.com/battle/1/'])
+  assert.deepEqual(wrapped.references, ['https://zkillboard.com/related/30000142/202605011200/'])
   assert.equal(parseKillmailJson('{broken'), null)
   assert.equal(parseKillmailJson('{"unrelated":true}'), null)
 })
 
 test('parseReferenceLines extracts URLs, IDs and hashes', () => {
+  const relatedURL = 'https://zkillboard.com/related/30000142/202605011200/'
   const parsed = parseReferenceLines([
-    'https://zkillboard.com/battle/12345678/',
+    relatedURL,
     'https://zkillboard.com/kill/123456789/',
     'https://esi.evetech.net/latest/killmails/987654321/ABCDEF0123456789abcdef0123456789/',
     '1234567890, 42',
   ].join('\n'))
-  assert.deepEqual(parsed.references, ['https://zkillboard.com/battle/12345678/', '42'])
-  assert.deepEqual(parsed.killmail_ids, [123456789, 987654321, 1234567890])
-  assert.deepEqual(parsed.killmail_hashes, ['abcdef0123456789abcdef0123456789'])
+  assert.deepEqual(parsed.references, [
+    relatedURL,
+    'https://esi.evetech.net/latest/killmails/987654321/ABCDEF0123456789abcdef0123456789/',
+    '42',
+  ])
+  assert.deepEqual(parsed.killmail_ids, [123456789, 1234567890])
+  assert.deepEqual(parsed.killmail_hashes, [])
+})
+
+test('ESI killmail URLs stay paired references instead of shifting hashes', () => {
+  const payload = buildImportPayload({
+    text: [
+      'https://zkillboard.com/kill/111111111/',
+      'https://esi.evetech.net/latest/killmails/222222222/ABCDEF0123456789abcdef0123456789/',
+    ].join('\n'),
+  })
+  assert.deepEqual(payload.killmail_ids, [111111111])
+  assert.equal(payload.killmail_hashes, undefined)
+  assert.deepEqual(payload.references, ['https://esi.evetech.net/latest/killmails/222222222/ABCDEF0123456789abcdef0123456789/'])
 })
 
 test('analyzeImportText reports invalid JSON and preserves CSV', () => {
@@ -146,36 +168,47 @@ test('analyzeImportText reports invalid JSON and preserves CSV', () => {
   assert.equal(csv.kind, 'csv')
   assert.deepEqual(csv.killmail_ids, [123456789])
   assert.match(csv.csv, /^killmail_id,hash/)
-  const text = analyzeImportText('https://zkillboard.com/battle/55/')
-  assert.deepEqual(text.references, ['https://zkillboard.com/battle/55/'])
+  const relatedURL = 'https://zkillboard.com/related/30000142/202605011200/'
+  const text = analyzeImportText(relatedURL)
+  assert.deepEqual(text.references, [relatedURL])
+  const full = analyzeImportText(fullCsv, 'export.csv')
+  assert.equal(full.kind, 'csv')
+  assert.deepEqual(full.killmail_ids, [])
+  assert.match(full.csv, /^killmail_id,occurred_at/)
 })
 
 test('buildImportPayload merges textarea and file input and defaults', () => {
+  const relatedURL = 'https://zkillboard.com/related/30000142/202605011200/'
   const payload = buildImportPayload({
     source: 'ZKILL',
-    text: 'https://zkillboard.com/battle/12345678/\n1234567890',
+    text: `${relatedURL}\n1234567890`,
     fileText: 'killmail_id,hash\n123456789,ABCDEF0123456789abcdef0123456789',
     fileName: 'kills.csv',
     title: '  Big fight  ',
-    sourceUrl: 'https://zkillboard.com/battle/12345678/',
+    sourceUrl: relatedURL,
     group: true,
     scope: 'region',
     startedAt: '2026-01-01T00:00:00Z',
     idempotencyKey: 'abc-123',
   })
   assert.equal(payload.source, 'zkill')
-  assert.equal(payload.reference, 'https://zkillboard.com/battle/12345678/')
+  assert.equal(payload.reference, relatedURL)
   assert.equal(payload.title, 'Big fight')
-  assert.equal(payload.source_url, 'https://zkillboard.com/battle/12345678/')
+  assert.equal(payload.source_url, relatedURL)
   assert.equal(payload.group, true)
   assert.equal(payload.scope, 'region')
-  assert.deepEqual(payload.references, ['https://zkillboard.com/battle/12345678/'])
+  assert.deepEqual(payload.references, [relatedURL])
   assert.deepEqual(payload.killmail_ids, [123456789, 1234567890])
   assert.deepEqual(payload.killmail_hashes, ['abcdef0123456789abcdef0123456789'])
-  assert.match(payload.csv, /^killmail_id,hash/)
+  assert.equal(payload.csv, undefined)
   assert.equal(payload.started_at, '2026-01-01T00:00:00Z')
   assert.equal(payload.idempotency_key, 'abc-123')
   assert.equal(hasImportInputs(payload), true)
+
+  const fullCsvPayload = buildImportPayload({ fileText: fullCsv, fileName: 'export.csv' })
+  assert.equal(fullCsvPayload.csv, fullCsv)
+  assert.equal(fullCsvPayload.killmail_ids, undefined)
+  assert.equal(fullCsvPayload.killmail_hashes, undefined)
 
   const minimal = buildImportPayload({ source: 'unknown', group: false })
   assert.deepEqual(minimal, { source: 'auto', group: false, scope: 'system' })

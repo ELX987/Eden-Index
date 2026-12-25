@@ -395,6 +395,23 @@ func updateImportJobQR(ctx context.Context, qr queryRunner, jobID, status, progr
 	return nil
 }
 
+// SetImportJobSource records the resolved import source on a queued job.
+func (c *Combat) SetImportJobSource(ctx context.Context, jobID, source string) error {
+	source = cleanString(source, 64)
+	if source == "" {
+		return nil
+	}
+	res, err := c.DB.exec(ctx, `UPDATE combat_import_jobs SET source=? WHERE job_id=?`, source, jobID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ProcessManualImportJob validates and imports a job whose input is manual
 // killmail payloads and/or CSV. Jobs that need ESI or zKillboard fetching fail
 // with a descriptive error; the ingestion worker handles those.

@@ -304,7 +304,16 @@ export function detectInputKind(text, fileName = '') {
   if (t.startsWith('{') || t.startsWith('[')) return 'json'
   const lines = t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   if (lines.length) {
+    const header = lines[0].toLowerCase()
     if (/^killmail_?id\s*,\s*hash\s*(,|$)/i.test(lines[0])) return 'csv'
+    if (
+      /^killmail_?id\s*,/i.test(lines[0]) &&
+      /(occurred_at|killmail_time)/.test(header) &&
+      /system_id/.test(header) &&
+      /victim_ship_type_id/.test(header)
+    ) {
+      return 'csv'
+    }
     let csvPairs = 0
     let other = 0
     for (const line of lines) {
@@ -409,9 +418,7 @@ export function parseReferenceLines(text) {
     if (!token) continue
     const esi = token.match(/\/killmails\/(\d+)\/([0-9a-fA-F]{16,})/i)
     if (esi) {
-      const id = Number(esi[1])
-      if (Number.isSafeInteger(id) && id > 0) add(killmail_ids, id)
-      add(killmail_hashes, esi[2].toLowerCase())
+      add(references, token)
       continue
     }
     const zkillKill = token.match(/zkillboard\.com\/kill\/(\d+)/i)
@@ -470,10 +477,12 @@ export function buildImportPayload(form = {}) {
   }
   for (const part of parts) {
     for (const p of part.payloads ?? []) payloads.push(p)
-    for (const id of part.killmail_ids ?? []) add(ids, id)
-    for (const h of part.killmail_hashes ?? []) add(hashes, h)
+    const partIds = part.killmail_ids ?? []
+    const partHashes = part.killmail_hashes ?? []
+    for (const id of partIds) add(ids, id)
+    for (const h of partHashes) add(hashes, h)
     for (const r of part.references ?? []) add(references, r)
-    if (part.csv && !csv) csv = part.csv
+    if (part.csv && !csv && !partIds.length && !partHashes.length) csv = part.csv
   }
   if (Array.isArray(f.killmail_ids)) f.killmail_ids.forEach((id) => add(ids, Number(id)))
   if (Array.isArray(f.killmail_hashes)) f.killmail_hashes.forEach((h) => add(hashes, clean(h).toLowerCase()))

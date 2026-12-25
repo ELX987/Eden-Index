@@ -18,8 +18,10 @@ const SOURCE_OPTIONS = [
   ['auto', 'Auto'],
   ['esi', 'ESI'],
   ['zkill', 'zKillboard'],
+  ['zkill-related', 'Related (zKillboard)'],
+  ['zkill-archive', 'zKillboard archive'],
   ['manual', 'Manual'],
-  ['related', 'Related'],
+  ['reference', 'Reference'],
 ]
 
 const SORT_LABELS = {

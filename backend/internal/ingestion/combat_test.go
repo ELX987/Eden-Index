@@ -225,8 +225,16 @@ func newCombatIngestFixture(t *testing.T) *combatIngestFixture {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"killmail_id":2001,"zkb":{"hash":%q}},{"killmail_id":2002,"zkb":{"hash":%q}}]`,
-				combatTestHash2001, combatTestHash2002)
+			_, _ = fmt.Fprintf(w, `{
+				"summary": {
+					"teamA": {"kills": {
+						"2001": {"killID": 2001, "zkb": {"hash": %q}, "victim": {"killID": 2001}}
+					}, "list": [{"killID": 2001, "zkb": {"hash": %q}}]},
+					"teamB": {"kills": {
+						"2002": {"killID": 2002, "zkb": {"hash": %q}}
+					}}
+				}
+			}`, combatTestHash2001, combatTestHash2001, combatTestHash2002)
 		default:
 			http.NotFound(w, r)
 		}
@@ -243,6 +251,34 @@ func newCombatIngestFixture(t *testing.T) *combatIngestFixture {
 	})
 	f.combat = f.imp.Combat
 	return f
+}
+
+func TestParseZkillRelatedRefsShapes(t *testing.T) {
+	realShape := []byte(`{
+		"summary": {
+			"teamA": {
+				"kills": {"2001": {"killID": 2001, "zkb": {"hash": "` + combatTestHash2001 + `"}, "victim": {"killID": 2001}}},
+				"list": [{"killID": 2001}]
+			},
+			"teamB": {"kills": {"2002": {"killID": 2002, "zkb": {"hash": "` + combatTestHash2002 + `"}}}}
+		}
+	}`)
+	refs, err := parseZkillRelatedRefs(realShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].KillmailID != 2001 || refs[0].Hash != combatTestHash2001 ||
+		refs[1].KillmailID != 2002 || refs[1].Hash != combatTestHash2002 {
+		t.Fatalf("real-shape refs = %+v", refs)
+	}
+	flat := []byte(`[{"killmail_id":2001,"zkb":{"hash":"` + combatTestHash2001 + `"}},{"killID":2002,"zkb":{"hash":"` + combatTestHash2002 + `"}}]`)
+	refs, err = parseZkillRelatedRefs(flat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].KillmailID != 2001 || refs[1].KillmailID != 2002 {
+		t.Fatalf("flat-shape refs = %+v", refs)
+	}
 }
 
 func TestCombatReferenceParsing(t *testing.T) {
@@ -309,6 +345,7 @@ func TestCombatReferenceParsing(t *testing.T) {
 		"https://zkillboard.com/kill/abc/",
 		"https://zkillboard.com/related/30000142/202613011200/",
 		"https://zkillboard.com/related/0/202605011200/",
+		"https://zkillboard.com/battle/12345678/",
 		"https://esi.evetech.net/latest/killmails/0/" + hash + "/",
 		"https://esi.evetech.net/latest/killmails/123/short/",
 		"ftp://esi.evetech.net/latest/killmails/123/" + hash + "/",

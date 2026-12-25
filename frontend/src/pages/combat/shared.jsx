@@ -72,9 +72,11 @@ export function sourceLabel(source) {
   if (!source) return 'unknown'
   const s = String(source).toLowerCase()
   if (s === 'zkill') return 'zKillboard'
+  if (s === 'zkill-related' || s === 'related') return 'Related (zKillboard)'
+  if (s === 'zkill-archive') return 'zKillboard archive'
   if (s === 'esi') return 'ESI'
-  if (s === 'manual') return 'Manual'
-  if (s === 'related') return 'Related'
+  if (s === 'manual-payload' || s === 'manual-csv' || s === 'manual') return 'Manual'
+  if (s === 'reference') return 'Reference'
   if (s === 'auto') return 'Auto'
   return String(source)
 }
