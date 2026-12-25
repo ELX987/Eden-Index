@@ -253,6 +253,48 @@ func newCombatIngestFixture(t *testing.T) *combatIngestFixture {
 	return f
 }
 
+func TestZkillRelatedRetriesIncompleteAndAcceptsLargeResponses(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("nocache") == "" {
+			_, _ = w.Write([]byte(`{"complete":false}`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"padding":%q,"complete":true,"summary":{"teamA":{"kills":{"2001":{"killID":2001,"zkb":{"hash":%q}}}},"teamB":{"kills":{"2002":{"killID":2002,"zkb":{"hash":%q}}}}}}`,
+			strings.Repeat("a", 9<<20), combatTestHash2001, combatTestHash2002)
+	}))
+	defer srv.Close()
+	zk := NewZkillClient(srv.URL, "test", 1000)
+	zk.HTTP = srv.Client()
+	refs, body, err := zk.relatedRefs(context.Background(), 30000142, "202605011200")
+	if err != nil {
+		t.Fatalf("relatedRefs: %v", err)
+	}
+	if requests.Load() < 2 {
+		t.Fatalf("expected incomplete response to be retried, requests=%d", requests.Load())
+	}
+	if len(body) <= 8<<20 {
+		t.Fatalf("expected large body to be preserved, len=%d", len(body))
+	}
+	if len(refs) != 2 || refs[0].KillmailID != 2001 || refs[1].KillmailID != 2002 {
+		t.Fatalf("refs = %+v", refs)
+	}
+
+	alwaysIncomplete := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"complete":false}`))
+	}))
+	defer alwaysIncomplete.Close()
+	zk2 := NewZkillClient(alwaysIncomplete.URL, "test", 1000)
+	zk2.HTTP = alwaysIncomplete.Client()
+	_, _, err = zk2.relatedRefs(context.Background(), 30000142, "202605011200")
+	if err == nil || !strings.Contains(err.Error(), "complete=false") {
+		t.Fatalf("expected incomplete report error, got %v", err)
+	}
+}
+
 func TestParseZkillRelatedRefsShapes(t *testing.T) {
 	realShape := []byte(`{
 		"summary": {

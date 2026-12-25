@@ -201,6 +201,8 @@ func zkillWindowMonths(cutoff, now time.Time) [][2]int {
 	return out
 }
 
+const zkillMaxBodyBytes = 64 << 20
+
 func (c *ZkillClient) fetchZkill(ctx context.Context, url string) (int, []byte, error) {
 	if err := c.wait(ctx); err != nil {
 		return 0, nil, err
@@ -224,9 +226,12 @@ func (c *ZkillClient) fetchZkill(ctx context.Context, url string) (int, []byte, 
 		return 0, nil, err
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(res.Body, zkillMaxBodyBytes+1))
 	if err != nil {
 		return res.StatusCode, nil, err
+	}
+	if len(body) > zkillMaxBodyBytes {
+		return res.StatusCode, nil, fmt.Errorf("response exceeds %d bytes", zkillMaxBodyBytes)
 	}
 	return res.StatusCode, body, nil
 }

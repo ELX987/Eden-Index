@@ -260,64 +260,48 @@ func parseZkillRelatedRefs(body []byte) ([]zkillKillRef, error) {
 		return nil, errors.New("invalid JSON response")
 	}
 	found := map[int64]string{}
-	var walk func(raw json.RawMessage, hintID int64) error
-	walk = func(raw json.RawMessage, hintID int64) error {
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-			return nil
+	add := func(id int64, hash string) {
+		hash = strings.TrimSpace(hash)
+		if id <= 0 || !validKillmailHash(hash) {
+			return
 		}
-		switch raw[0] {
-		case '[':
-			var items []json.RawMessage
-			if err := json.Unmarshal(raw, &items); err != nil {
-				return err
-			}
-			for _, item := range items {
-				if err := walk(item, 0); err != nil {
-					return err
-				}
-			}
-			return nil
-		case '{':
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &obj); err != nil {
-				return err
-			}
-			var entry zkillEntry
-			if err := json.Unmarshal(raw, &entry); err == nil {
+		if cur, ok := found[id]; !ok || hash < cur {
+			found[id] = hash
+		}
+	}
+	type relatedTeam struct {
+		Kills map[string]zkillEntry `json:"kills"`
+	}
+	var structured struct {
+		Summary *struct {
+			TeamA    relatedTeam     `json:"teamA"`
+			TeamB    relatedTeam     `json:"teamB"`
+			Excluded json.RawMessage `json:"excluded"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(trimmed, &structured); err == nil && structured.Summary != nil {
+		for _, team := range []relatedTeam{structured.Summary.TeamA, structured.Summary.TeamB} {
+			for key, entry := range team.Kills {
 				r := entry.ref()
 				id := r.KillmailID
 				if id == 0 {
-					id = hintID
-				}
-				hash := strings.TrimSpace(r.Hash)
-				if id > 0 && validKillmailHash(hash) {
-					if cur, ok := found[id]; !ok || hash < cur {
-						found[id] = hash
+					if n, err := strconv.ParseInt(strings.TrimSpace(key), 10, 64); err == nil {
+						id = n
 					}
 				}
+				add(id, r.Hash)
 			}
-			keys := make([]string, 0, len(obj))
-			for k := range obj {
-				keys = append(keys, k)
+		}
+		if ex := bytes.TrimSpace(structured.Summary.Excluded); len(ex) > 0 && !bytes.Equal(ex, []byte("null")) && !bytes.Equal(ex, []byte("[]")) {
+			if err := collectZkillRefsGeneric(ex, 0, add); err != nil {
+				return nil, errors.New("invalid JSON response")
 			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				childHint := int64(0)
-				if n, err := strconv.ParseInt(strings.TrimSpace(k), 10, 64); err == nil && n > 0 {
-					childHint = n
-				}
-				if err := walk(obj[k], childHint); err != nil {
-					return err
-				}
-			}
-			return nil
-		default:
-			return nil
 		}
 	}
-	if err := walk(trimmed, 0); err != nil {
-		return nil, errors.New("invalid JSON response")
+	if len(found) == 0 {
+		if err := collectZkillRefsGeneric(trimmed, 0, add); err != nil {
+			return nil, errors.New("invalid JSON response")
+		}
 	}
 	ids := make([]int64, 0, len(found))
 	for id := range found {
@@ -331,21 +315,102 @@ func parseZkillRelatedRefs(body []byte) ([]zkillKillRef, error) {
 	return out, nil
 }
 
+func collectZkillRefsGeneric(raw json.RawMessage, hintID int64, add func(int64, string)) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	switch raw[0] {
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return err
+		}
+		for _, item := range items {
+			if err := collectZkillRefsGeneric(item, 0, add); err != nil {
+				return err
+			}
+		}
+		return nil
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return err
+		}
+		var entry zkillEntry
+		if err := json.Unmarshal(raw, &entry); err == nil {
+			r := entry.ref()
+			id := r.KillmailID
+			if id == 0 {
+				id = hintID
+			}
+			add(id, r.Hash)
+		}
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			childHint := int64(0)
+			if n, err := strconv.ParseInt(strings.TrimSpace(k), 10, 64); err == nil && n > 0 {
+				childHint = n
+			}
+			if err := collectZkillRefsGeneric(obj[k], childHint, add); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func zkillRelatedIncomplete(body []byte) bool {
+	var envelope struct {
+		Complete *bool `json:"complete"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return false
+	}
+	return envelope.Complete != nil && !*envelope.Complete
+}
+
 func (c *ZkillClient) relatedRefs(ctx context.Context, systemID int, timestamp string) ([]zkillKillRef, []byte, error) {
 	base := strings.TrimRight(c.BaseURL, "/")
 	if base == "" {
 		base = defaultZkillBase
 	}
 	endpoint := fmt.Sprintf("%s/related/%d/%s/", base, systemID, timestamp)
-	status, body, err := c.fetchZkill(ctx, endpoint)
-	if err != nil {
-		return nil, nil, fmt.Errorf("zkillboard related %d/%s: %w", systemID, timestamp, err)
-	}
-	if status == http.StatusNotFound {
-		return nil, nil, fmt.Errorf("zkillboard related %d/%s: not found", systemID, timestamp)
-	}
-	if status != http.StatusOK {
-		return nil, nil, fmt.Errorf("zkillboard related %d/%s: returned %d", systemID, timestamp, status)
+	var status int
+	var body []byte
+	var err error
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		url := endpoint
+		if attempt > 0 {
+			sep := "?"
+			if strings.Contains(endpoint, "?") {
+				sep = "&"
+			}
+			url = fmt.Sprintf("%s%snocache=%d", endpoint, sep, time.Now().UnixNano())
+		}
+		status, body, err = c.fetchZkill(ctx, url)
+		if err != nil {
+			return nil, nil, fmt.Errorf("zkillboard related %d/%s: %w", systemID, timestamp, err)
+		}
+		if status == http.StatusNotFound {
+			return nil, nil, fmt.Errorf("zkillboard related %d/%s: not found", systemID, timestamp)
+		}
+		if status != http.StatusOK {
+			return nil, nil, fmt.Errorf("zkillboard related %d/%s: returned %d", systemID, timestamp, status)
+		}
+		if !zkillRelatedIncomplete(body) {
+			break
+		}
+		if attempt == maxAttempts-1 {
+			return nil, nil, fmt.Errorf("zkillboard related %d/%s: report incomplete on zkillboard (complete=false); try again shortly", systemID, timestamp)
+		}
 	}
 	refs, err := parseZkillRelatedRefs(body)
 	if err != nil {
