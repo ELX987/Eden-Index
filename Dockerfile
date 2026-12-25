@@ -2,7 +2,7 @@
 # Eden Index: single image with the Go API/ingestion server and the built frontend.
 
 # Frontend build. Node 24 LTS satisfies Vite 8's engines (^20.19.0 || >=22.12.0).
-FROM node:24-alpine AS frontend
+FROM node:26-alpine AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
