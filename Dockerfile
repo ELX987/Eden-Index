@@ -10,7 +10,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Backend build. Go version matches backend/go.mod's toolchain (1.26.9).
-FROM golang:1.26.9-alpine AS backend
+FROM golang:1.27.5-alpine AS backend
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
